@@ -1,0 +1,550 @@
+import {
+  type ComicStatus,
+  type ComicType,
+  type ImportStatus,
+  isSafeExternalUrl,
+  slugify,
+} from './validation.ts';
+
+export interface CuratedTargetComic {
+  targetTitle: string;
+  expectedType: ComicType;
+  expectedLang: 'ja' | 'ko' | 'zh';
+  mangadexId: string;
+  isFeatured?: boolean;
+  isRecommended?: boolean;
+}
+
+// 18 verified target titles on MangaDex API (6 Manga, 6 Manhwa, 6 Manhua)
+export const CURATED_TARGET_CATALOG: readonly CuratedTargetComic[] = [
+  // A. MANGA — JAPAN (6)
+  {
+    targetTitle: 'One Piece',
+    expectedType: 'Manga',
+    expectedLang: 'ja',
+    mangadexId: 'a1c7c817-4e59-43b7-9365-09675a149a6f',
+    isFeatured: true,
+    isRecommended: true,
+  },
+  {
+    targetTitle: 'Berserk',
+    expectedType: 'Manga',
+    expectedLang: 'ja',
+    mangadexId: '801513ba-a712-498c-8f57-cae55b38cc92',
+    isRecommended: true,
+  },
+  {
+    targetTitle: 'Chainsaw Man',
+    expectedType: 'Manga',
+    expectedLang: 'ja',
+    mangadexId: 'a77742b1-befd-49a4-bff5-1ad4e6b0ef7b',
+    isRecommended: true,
+  },
+  {
+    targetTitle: 'Jujutsu Kaisen',
+    expectedType: 'Manga',
+    expectedLang: 'ja',
+    mangadexId: 'c52b2ce3-7f95-469c-96b0-479524fb7a1a',
+  },
+  {
+    targetTitle: 'SPY x FAMILY',
+    expectedType: 'Manga',
+    expectedLang: 'ja',
+    mangadexId: '6b958848-c885-4735-9201-12ee77abcb3c',
+    isRecommended: true,
+  },
+  {
+    targetTitle: 'Blue Lock',
+    expectedType: 'Manga',
+    expectedLang: 'ja',
+    mangadexId: '4141c5dc-c525-4df5-afd7-cc7d192a832f',
+  },
+
+  // B. MANHWA — KOREA (6)
+  {
+    targetTitle: 'Solo Leveling',
+    expectedType: 'Manhwa',
+    expectedLang: 'ko',
+    mangadexId: '32d76d19-8a05-4db0-9fc2-e0b0648fe9d0',
+    isRecommended: true,
+  },
+  {
+    targetTitle: 'Omniscient Reader',
+    expectedType: 'Manhwa',
+    expectedLang: 'ko',
+    mangadexId: '9a414441-bbad-43f1-a3a7-dc262ca790a3',
+    isRecommended: true,
+  },
+  {
+    targetTitle: 'Tower of God',
+    expectedType: 'Manhwa',
+    expectedLang: 'ko',
+    mangadexId: 'c0ee660b-f9f2-45c3-8068-5123ff53f84a',
+  },
+  {
+    targetTitle: 'The Greatest Estate Developer',
+    expectedType: 'Manhwa',
+    expectedLang: 'ko',
+    mangadexId: 'd7f56ace-cd30-48b9-8b64-afeca0077fca',
+  },
+  {
+    targetTitle: 'Eleceed',
+    expectedType: 'Manhwa',
+    expectedLang: 'ko',
+    mangadexId: '7e544761-7d3d-4fce-8137-719814d7d138',
+  },
+  {
+    targetTitle: 'Lookism',
+    expectedType: 'Manhwa',
+    expectedLang: 'ko',
+    mangadexId: '596191eb-69ee-4401-983e-cc07e277fa17',
+  },
+
+  // C. MANHUA — CHINA (6)
+  {
+    targetTitle: 'Tales of Demons and Gods',
+    expectedType: 'Manhua',
+    expectedLang: 'zh',
+    mangadexId: '812f9696-048f-496d-9ed4-84c99345d1fb',
+  },
+  {
+    targetTitle: 'Martial Peak',
+    expectedType: 'Manhua',
+    expectedLang: 'zh',
+    mangadexId: 'b1461071-bfbb-43e7-a5b6-a7ba5904649f',
+  },
+  {
+    targetTitle: "Heaven Official's Blessing",
+    expectedType: 'Manhua',
+    expectedLang: 'zh',
+    mangadexId: '322f11ba-7a9d-4a57-83f5-924b8f6319d6',
+  },
+  {
+    targetTitle: 'Grandmaster of Demonic Cultivation',
+    expectedType: 'Manhua',
+    expectedLang: 'zh',
+    mangadexId: '6e52262f-bcd5-49c4-b93a-f4652d189844',
+  },
+  {
+    targetTitle: 'Battle Through the Heavens',
+    expectedType: 'Manhua',
+    expectedLang: 'zh',
+    mangadexId: 'cee2ab81-2ab5-4c91-8715-92848ef5b2d4',
+  },
+  {
+    targetTitle: 'Soul Land',
+    expectedType: 'Manhua',
+    expectedLang: 'zh',
+    mangadexId: '39d875a6-5df3-4323-a2da-3a0b50af429a',
+  },
+];
+
+export const MANGADEX_ATTRIBUTION =
+  'Metadata & cover via MangaDex API (https://mangadex.org). Hak cipta karya sepenuhnya milik penulis, ilustrator, dan penerbit resmi.';
+
+export const SMITHSONIAN_CC0_ATTRIBUTION =
+  'Katsushika Hokusai — Smithsonian Libraries & Archives (CC0 1.0 Universal Public Domain Dedication).';
+
+export const SYNCABLE_MANGA_FIELDS = [
+  'title',
+  'alternativeTitle',
+  'synopsis',
+  'type',
+  'countryOfOrigin',
+  'author',
+  'artist',
+  'status',
+  'publicationYear',
+  'coverUrl',
+  'coverSourceUrl',
+  'sourceUrl',
+  'officialUrl',
+  'attribution',
+] as const;
+
+export type SyncableMangaField = (typeof SYNCABLE_MANGA_FIELDS)[number];
+
+export interface MangaDexApiRelationship {
+  id: string;
+  type: string;
+  attributes?: {
+    name?: string;
+    fileName?: string;
+  };
+}
+
+export interface MangaDexApiManga {
+  id: string;
+  attributes: {
+    title?: Record<string, string>;
+    altTitles?: Array<Record<string, string>>;
+    description?: Record<string, string>;
+    originalLanguage?: string | null;
+    status?: string | null;
+    year?: number | null;
+    links?: Record<string, string> | null;
+    tags?: Array<{
+      id: string;
+      attributes?: {
+        name?: Record<string, string>;
+        group?: string;
+      };
+    }>;
+  };
+  relationships?: MangaDexApiRelationship[];
+}
+
+export interface MangaDexApiChapter {
+  id: string;
+  attributes: {
+    volume?: string | null;
+    chapter?: string | null;
+    title?: string | null;
+    translatedLanguage?: string | null;
+    externalUrl?: string | null;
+    pages?: number | null;
+    publishAt?: string | null;
+    readableAt?: string | null;
+    createdAt?: string | null;
+  };
+  relationships?: MangaDexApiRelationship[];
+}
+
+export interface NormalizedExternalComic {
+  title: string;
+  slug: string;
+  alternativeTitle: string | null;
+  synopsis: string | null;
+  type: ComicType;
+  countryOfOrigin: string | null;
+  author: string | null;
+  artist: string | null;
+  status: ComicStatus;
+  publicationYear: number | null;
+  coverUrl: string | null;
+  coverSourceUrl: string | null;
+  sourceProvider: 'mangadex' | 'smithsonian_cc0';
+  externalId: string;
+  sourceUrl: string;
+  officialUrl: string | null;
+  attribution: string;
+  importStatus: ImportStatus;
+  genreNames: string[];
+}
+
+export interface NormalizedExternalChapter {
+  chapterNumber: number;
+  volume: string | null;
+  title: string;
+  publishedAt: Date;
+  sourceProvider: 'mangadex' | 'smithsonian_cc0';
+  externalId: string;
+  externalUrl: string | null;
+  scanlationGroup: string | null;
+  readMode: 'reader' | 'external';
+  attribution: string;
+}
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function isValidMangaDexId(id: string): boolean {
+  return typeof id === 'string' && UUID_REGEX.test(id.trim());
+}
+
+export function mapMangaDexLanguageToTypeAndCountry(
+  lang: string | null | undefined,
+): { type: ComicType; countryOfOrigin: string | null } {
+  const normalized = String(lang || '').toLowerCase();
+  if (normalized === 'ko') {
+    return { type: 'Manhwa', countryOfOrigin: 'South Korea' };
+  }
+  if (normalized === 'zh' || normalized === 'zh-hk') {
+    return { type: 'Manhua', countryOfOrigin: 'China' };
+  }
+  if (normalized === 'ja') {
+    return { type: 'Manga', countryOfOrigin: 'Japan' };
+  }
+  return { type: 'Manga', countryOfOrigin: null };
+}
+
+export function mapMangaDexStatus(status: string | null | undefined): ComicStatus {
+  const normalized = String(status || '').toLowerCase();
+  if (normalized === 'completed') return 'Completed';
+  if (normalized === 'hiatus') return 'Hiatus';
+  if (normalized === 'cancelled') return 'Cancelled';
+  return 'Ongoing';
+}
+
+function normalizeTextKey(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[×]/g, 'x')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function extractMangaDexTitles(
+  attrs: MangaDexApiManga['attributes'],
+  preferredEnglishTitle?: string,
+): { title: string; alternativeTitle: string | null } {
+  const primaryValues = Object.values(attrs.title ?? {})
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const altEntries = (attrs.altTitles ?? []).flatMap((obj) =>
+    Object.entries(obj ?? {}).map(([lang, val]) => ({ lang, val: String(val || '').trim() })),
+  );
+  const englishAlts = altEntries.filter((e) => e.lang === 'en' && e.val).map((e) => e.val);
+
+  let primaryTitle = attrs.title?.['en']?.trim() || '';
+
+  if (!primaryTitle && preferredEnglishTitle) {
+    const targetNorm = normalizeTextKey(preferredEnglishTitle);
+    const exactAlt = englishAlts.find((t) => normalizeTextKey(t) === targetNorm);
+    const partialAlt = englishAlts.find((t) => normalizeTextKey(t).includes(targetNorm));
+    primaryTitle = exactAlt || partialAlt || englishAlts[0] || primaryValues[0] || '';
+  }
+
+  if (!primaryTitle) {
+    primaryTitle = englishAlts[0] || primaryValues[0] || 'Untitled';
+  }
+
+  // Collect verified alternative titles (original language, Romanized, and secondary English)
+  const altSet = new Set<string>();
+  const primaryKey = normalizeTextKey(primaryTitle);
+
+  for (const val of primaryValues) {
+    if (normalizeTextKey(val) !== primaryKey) altSet.add(val);
+  }
+  for (const preferredLang of ['ja', 'ko', 'zh', 'zh-hk', 'ja-ro', 'ko-ro', 'zh-ro', 'en']) {
+    for (const entry of altEntries) {
+      if (entry.lang === preferredLang && entry.val && normalizeTextKey(entry.val) !== primaryKey) {
+        altSet.add(entry.val);
+        if (altSet.size >= 3) break;
+      }
+    }
+    if (altSet.size >= 3) break;
+  }
+
+  const altList = Array.from(altSet).slice(0, 3);
+  return {
+    title: primaryTitle,
+    alternativeTitle: altList.length > 0 ? altList.join(' · ') : null,
+  };
+}
+
+export function cleanMangaDexDescription(raw: string | null | undefined): string | null {
+  if (!raw || typeof raw !== 'string') return null;
+  // Remove markdown link wrappers [label](url) -> label and horizontal rule dividers
+  const cleaned = raw
+    .replace(/\[([^\]]+)\]\((https?:\/\/[^)]+)\)/g, '$1')
+    .replace(/^\s*[-*_]{3,}\s*$/gm, '')
+    .replace(/\*\*([^*]+)\*\*/g, '$1')
+    .replace(/\r\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+  return cleaned.length > 0 ? cleaned : null;
+}
+
+export function extractMangaDexOfficialUrl(
+  links: Record<string, string> | null | undefined,
+): string | null {
+  if (!links) return null;
+  const candidates = [links['engtl'], links['raw']];
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string' && isSafeExternalUrl(candidate.trim())) {
+      return candidate.trim();
+    }
+  }
+  return null;
+}
+
+export function buildMangaDexCoverUrls(
+  mangaId: string,
+  coverFileName: string | null | undefined,
+): { coverUrl: string; coverSourceUrl: string } | null {
+  if (!isValidMangaDexId(mangaId) || !coverFileName || typeof coverFileName !== 'string') {
+    return null;
+  }
+  const safeFile = coverFileName.trim();
+  if (!/^[a-zA-Z0-9._-]+$/.test(safeFile)) {
+    return null;
+  }
+  const coverSourceUrl = `https://uploads.mangadex.org/covers/${mangaId}/${safeFile}`;
+  const coverUrl = `${coverSourceUrl}.512.jpg`;
+  return { coverUrl, coverSourceUrl };
+}
+
+export function mapMangaDexPayload(
+  payload: MangaDexApiManga,
+  preferredEnglishTitle?: string,
+): NormalizedExternalComic {
+  const attrs = payload.attributes ?? {};
+  const rels = payload.relationships ?? [];
+
+  const { title, alternativeTitle } = extractMangaDexTitles(attrs, preferredEnglishTitle);
+  const { type, countryOfOrigin } = mapMangaDexLanguageToTypeAndCountry(attrs.originalLanguage);
+  const status = mapMangaDexStatus(attrs.status);
+
+  const authors = Array.from(
+    new Set(
+      rels
+        .filter((r) => r.type === 'author')
+        .map((r) => r.attributes?.name?.trim())
+        .filter((n): n is string => Boolean(n)),
+    ),
+  );
+  const artists = Array.from(
+    new Set(
+      rels
+        .filter((r) => r.type === 'artist')
+        .map((r) => r.attributes?.name?.trim())
+        .filter((n): n is string => Boolean(n)),
+    ),
+  );
+
+  const coverRel = rels.find((r) => r.type === 'cover_art');
+  const coverInfo = buildMangaDexCoverUrls(payload.id, coverRel?.attributes?.fileName);
+
+  const rawDesc = attrs.description?.['en'] ?? Object.values(attrs.description ?? {})[0] ?? null;
+  const synopsis = cleanMangaDexDescription(rawDesc);
+
+  const genreNames = Array.from(
+    new Set(
+      (attrs.tags ?? [])
+        .filter((t) => {
+          const group = t.attributes?.group;
+          return group === 'genre' || group === 'theme';
+        })
+        .map((t) => t.attributes?.name?.['en']?.trim())
+        .filter((n): n is string => Boolean(n && n.length >= 2 && n.length <= 40)),
+    ),
+  ).slice(0, 6);
+
+  const publicationYear =
+    typeof attrs.year === 'number' && Number.isInteger(attrs.year) && attrs.year >= 1800
+      ? attrs.year
+      : null;
+
+  const sourceUrl = `https://mangadex.org/title/${payload.id}`;
+  const officialUrl = extractMangaDexOfficialUrl(attrs.links);
+
+  return {
+    title,
+    slug: slugify(title),
+    alternativeTitle,
+    synopsis,
+    type,
+    countryOfOrigin,
+    author: authors.length > 0 ? authors.join(', ') : null,
+    artist: artists.length > 0 ? artists.join(', ') : null,
+    status,
+    publicationYear,
+    coverUrl: coverInfo?.coverUrl ?? null,
+    coverSourceUrl: coverInfo?.coverSourceUrl ?? null,
+    sourceProvider: 'mangadex',
+    externalId: payload.id,
+    sourceUrl,
+    officialUrl,
+    attribution: MANGADEX_ATTRIBUTION,
+    importStatus: coverInfo ? 'APPROVED' : 'NEEDS_REVIEW',
+    genreNames,
+  };
+}
+
+export function normalizeMangaDexFeedChapters(
+  feedItems: MangaDexApiChapter[],
+  maxChapters = 15,
+): NormalizedExternalChapter[] {
+  const byNumber = new Map<number, NormalizedExternalChapter>();
+
+  for (const item of feedItems) {
+    const attrs = item.attributes ?? {};
+    const num = Number.parseFloat(String(attrs.chapter ?? ''));
+    if (!Number.isFinite(num) || num < 0) continue;
+
+    const groups = Array.from(
+      new Set(
+        (item.relationships ?? [])
+          .filter((r) => r.type === 'scanlation_group')
+          .map((r) => r.attributes?.name?.trim())
+          .filter((n): n is string => Boolean(n)),
+      ),
+    );
+    const scanlationGroup = groups.length > 0 ? groups.join(', ') : null;
+
+    const rawExternal = typeof attrs.externalUrl === 'string' ? attrs.externalUrl.trim() : '';
+    const hasOfficialExternal = Boolean(rawExternal && isSafeExternalUrl(rawExternal));
+    const externalUrl = hasOfficialExternal
+      ? rawExternal
+      : isValidMangaDexId(item.id)
+        ? `https://mangadex.org/chapter/${item.id}`
+        : null;
+
+    if (!externalUrl) continue;
+
+    const publishedDate = new Date(attrs.publishAt || attrs.readableAt || attrs.createdAt || Date.now());
+    const safePublished = Number.isNaN(publishedDate.getTime()) ? new Date() : publishedDate;
+
+    const rawTitle = typeof attrs.title === 'string' ? attrs.title.trim() : '';
+    const title = rawTitle || `Chapter ${num}`;
+
+    const attribution = hasOfficialExternal
+      ? `Tautan baca resmi via ${scanlationGroup || 'Penerbit Resmi'} (referensi MangaDex API).`
+      : `Referensi chapter via MangaDex${scanlationGroup ? ` · Grup penerjemah: ${scanlationGroup}` : ''}.`;
+
+    const existing = byNumber.get(num);
+    // Prefer official external links over general MangaDex chapter links when deduplicating
+    if (!existing || (hasOfficialExternal && existing.externalUrl?.includes('mangadex.org'))) {
+      byNumber.set(num, {
+        chapterNumber: num,
+        volume: attrs.volume ? String(attrs.volume).trim() : null,
+        title,
+        publishedAt: safePublished,
+        sourceProvider: 'mangadex',
+        externalId: item.id,
+        externalUrl,
+        scanlationGroup,
+        readMode: 'external',
+        attribution,
+      });
+    }
+  }
+
+  return Array.from(byNumber.values())
+    .sort((a, b) => b.chapterNumber - a.chapterNumber)
+    .slice(0, maxChapters);
+}
+
+export function parseManualOverrideFields(raw: string | null | undefined): Set<string> {
+  if (!raw) return new Set();
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return new Set();
+    return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+  } catch {
+    return new Set();
+  }
+}
+
+export function serializeManualOverrideFields(fields: Iterable<string>): string | null {
+  const unique = Array.from(new Set(fields)).sort();
+  return unique.length > 0 ? JSON.stringify(unique) : null;
+}
+
+export function mergeWithManualOverrides<T extends Record<string, unknown>>(
+  existing: T,
+  incoming: Partial<T>,
+  manualOverrideFieldsRaw: string | null | undefined,
+): Partial<T> {
+  const locked = parseManualOverrideFields(manualOverrideFieldsRaw);
+  const patch: Partial<T> = {};
+
+  for (const key of SYNCABLE_MANGA_FIELDS) {
+    if (locked.has(key)) continue;
+    if (key in incoming) {
+      (patch as Record<string, unknown>)[key] = (incoming as Record<string, unknown>)[key];
+    }
+  }
+
+  return patch;
+}

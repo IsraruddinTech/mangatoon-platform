@@ -1,0 +1,6 @@
+{
+  "name": "MangaToon",
+  "description": "Platform digital untuk mencari, mengelola, dan membaca Manga, Manhwa, dan Manhua secara online dengan koleksi bookmark dan dashboard administrator.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

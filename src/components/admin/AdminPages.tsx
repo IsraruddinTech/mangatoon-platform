@@ -1,0 +1,427 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import {
+  ArrowDown,
+  ArrowUp,
+  Eye,
+  Plus,
+  RefreshCw,
+  Trash2,
+  Upload,
+  X,
+} from 'lucide-react';
+import { useToast } from '../../context/ToastContext';
+import { apiRequest } from '../../lib/api';
+import type { ChapterPage, ChapterSummary, Comic } from '../../types/comic';
+
+interface AdminPagesProps {
+  initialMangaId?: number;
+  initialChapterId?: number;
+}
+
+export function AdminPages({ initialMangaId, initialChapterId }: AdminPagesProps) {
+  const { showToast } = useToast();
+  const [mangas, setMangas] = useState<Comic[]>([]);
+  const [chapters, setChapters] = useState<ChapterSummary[]>([]);
+  const [selectedMangaId, setSelectedMangaId] = useState<number>(initialMangaId ?? 0);
+  const [selectedChapterId, setSelectedChapterId] = useState<number>(initialChapterId ?? 0);
+  const [pages, setPages] = useState<ChapterPage[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [uploading, setUploading] = useState(false);
+  const [reordering, setReordering] = useState(false);
+
+  const [newPageUrl, setNewPageUrl] = useState('');
+  const [newPageCaption, setNewPageCaption] = useState('');
+  const [previewPage, setPreviewPage] = useState<ChapterPage | null>(null);
+
+  useEffect(() => {
+    apiRequest<{ items: Comic[] }>('/api/admin/mangas')
+      .then((res) => {
+        setMangas(res.items);
+        if (!selectedMangaId && res.items.length > 0) {
+          setSelectedMangaId(res.items[0].id);
+        }
+      })
+      .catch((err) => showToast(err instanceof Error ? err.message : 'Gagal memuat komik.', 'error'));
+  }, [selectedMangaId, showToast]);
+
+  useEffect(() => {
+    if (!selectedMangaId) {
+      setChapters([]);
+      setSelectedChapterId(0);
+      return;
+    }
+    apiRequest<{ items: ChapterSummary[] }>(`/api/admin/mangas/${selectedMangaId}/chapters`)
+      .then((res) => {
+        setChapters(res.items);
+        const match = res.items.find((c) => c.id === selectedChapterId);
+        if (!match) {
+          setSelectedChapterId(res.items[0]?.id ?? 0);
+        }
+      })
+      .catch((err) => showToast(err instanceof Error ? err.message : 'Gagal memuat chapter.', 'error'));
+  }, [selectedMangaId, selectedChapterId, showToast]);
+
+  const loadPages = useCallback(
+    async (chapterId: number) => {
+      if (!chapterId) {
+        setPages([]);
+        setLoading(false);
+        return;
+      }
+      setLoading(true);
+      try {
+        const res = await apiRequest<{ items: ChapterPage[] }>(
+          `/api/admin/chapters/${chapterId}/pages`,
+        );
+        setPages(res.items);
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : 'Gagal memuat halaman.', 'error');
+      } finally {
+        setLoading(false);
+      }
+    },
+    [showToast],
+  );
+
+  useEffect(() => {
+    loadPages(selectedChapterId);
+  }, [selectedChapterId, loadPages]);
+
+  const handleMultiUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!files || files.length === 0 || !selectedChapterId) return;
+    setUploading(true);
+    try {
+      const fd = new FormData();
+      Array.from(files).forEach((file) => fd.append('images', file));
+      const res = await apiRequest<{ pages: ChapterPage[] }>(
+        `/api/admin/chapters/${selectedChapterId}/pages/upload`,
+        {
+          method: 'POST',
+          body: fd,
+        },
+      );
+      showToast(`${res.pages.length} halaman gambar berhasil diunggah.`, 'success');
+      await loadPages(selectedChapterId);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengunggah gambar.', 'error');
+    } finally {
+      setUploading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleAddByUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedChapterId || !newPageUrl.trim()) return;
+    try {
+      await apiRequest(`/api/admin/chapters/${selectedChapterId}/pages`, {
+        method: 'POST',
+        body: JSON.stringify({
+          imageUrl: newPageUrl.trim(),
+          caption: newPageCaption.trim() || undefined,
+        }),
+      });
+      setNewPageUrl('');
+      setNewPageCaption('');
+      showToast('Halaman baru ditambahkan.', 'success');
+      await loadPages(selectedChapterId);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menambahkan halaman.', 'error');
+    }
+  };
+
+  const handleMove = async (index: number, direction: -1 | 1) => {
+    const targetIdx = index + direction;
+    if (targetIdx < 0 || targetIdx >= pages.length || !selectedChapterId) return;
+
+    const reordered = [...pages];
+    const [moved] = reordered.splice(index, 1);
+    reordered.splice(targetIdx, 0, moved);
+
+    setReordering(true);
+    try {
+      const res = await apiRequest<{ items: ChapterPage[] }>(
+        `/api/admin/chapters/${selectedChapterId}/pages/reorder`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ pageIds: reordered.map((p) => p.id) }),
+        },
+      );
+      setPages(res.items);
+      showToast('Urutan halaman disimpan ke database.', 'success');
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengubah urutan halaman.', 'error');
+    } finally {
+      setReordering(false);
+    }
+  };
+
+  const handleReplaceImage = async (pageId: number, e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    try {
+      const fd = new FormData();
+      fd.append('image', file);
+      const uploaded = await apiRequest<{ url: string }>('/api/admin/upload', {
+        method: 'POST',
+        body: fd,
+      });
+      await apiRequest(`/api/admin/pages/${pageId}`, {
+        method: 'PUT',
+        body: JSON.stringify({ imageUrl: uploaded.url }),
+      });
+      showToast('Gambar halaman berhasil diganti.', 'success');
+      await loadPages(selectedChapterId);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal mengganti gambar.', 'error');
+    } finally {
+      e.target.value = '';
+    }
+  };
+
+  const handleDelete = async (page: ChapterPage) => {
+    try {
+      await apiRequest(`/api/admin/pages/${page.id}`, { method: 'DELETE' });
+      showToast(`Halaman ${page.pageNumber} dihapus.`, 'info');
+      await loadPages(selectedChapterId);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menghapus halaman.', 'error');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      <div>
+        <h1 className="font-display text-2xl font-bold text-white">Manajemen Halaman Chapter</h1>
+        <p className="mt-1 text-sm text-[#9EA4B4]">
+          Unggah banyak gambar sekaligus, atur urutan halaman, ganti gambar, dan lihat preview
+          sebelum dibaca pengguna.
+        </p>
+      </div>
+
+      {/* Comic & Chapter Selectors */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 rounded-lg border border-white/[0.08] bg-[#13151C] p-5">
+        <div>
+          <label htmlFor="pages-manga-select" className="block text-xs text-zinc-400 mb-1.5">
+            1. Pilih Komik
+          </label>
+          <select
+            id="pages-manga-select"
+            value={selectedMangaId}
+            onChange={(e) => {
+              setSelectedMangaId(Number.parseInt(e.target.value, 10));
+              setSelectedChapterId(0);
+            }}
+            className="w-full rounded-lg border border-white/[0.12] bg-[#0D0F15] px-3.5 py-2 text-sm text-white focus:border-[#E11D48] focus:outline-none"
+          >
+            {mangas.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.title}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div>
+          <label htmlFor="pages-chapter-select" className="block text-xs text-zinc-400 mb-1.5">
+            2. Pilih Chapter
+          </label>
+          <select
+            id="pages-chapter-select"
+            value={selectedChapterId}
+            onChange={(e) => setSelectedChapterId(Number.parseInt(e.target.value, 10))}
+            className="w-full rounded-lg border border-white/[0.12] bg-[#0D0F15] px-3.5 py-2 text-sm text-white focus:border-[#E11D48] focus:outline-none"
+          >
+            {chapters.length === 0 ? (
+              <option value={0}>Belum ada chapter</option>
+            ) : (
+              chapters.map((ch) => (
+                <option key={ch.id} value={ch.id}>
+                  Ch. {ch.chapterNumber} — {ch.title}
+                </option>
+              ))
+            )}
+          </select>
+        </div>
+      </div>
+
+      {/* Upload & URL Add Bar */}
+      {selectedChapterId > 0 && (
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 rounded-lg border border-white/[0.08] bg-[#13151C] p-5">
+          <div className="lg:col-span-5 flex flex-col justify-between gap-2">
+            <span className="text-xs font-medium text-zinc-300">
+              Unggah Multi-Gambar (PNG/JPG/WEBP, maks 5MB/file)
+            </span>
+            <label className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#E11D48] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#BE123C] transition-colors">
+              <Upload className="h-4 w-4" aria-hidden="true" />
+              {uploading ? 'Mengunggah gambar...' : 'Pilih & Unggah Halaman Gambar'}
+              <input
+                type="file"
+                multiple
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                onChange={handleMultiUpload}
+                className="sr-only"
+              />
+            </label>
+          </div>
+
+          <form onSubmit={handleAddByUrl} className="lg:col-span-7 flex flex-col justify-between gap-2">
+            <span className="text-xs font-medium text-zinc-300">Atau Tambah Halaman via URL</span>
+            <div className="flex flex-col sm:flex-row gap-2">
+              <input
+                type="text"
+                value={newPageUrl}
+                onChange={(e) => setNewPageUrl(e.target.value)}
+                placeholder="URL gambar (/uploads/... atau https://...)"
+                aria-label="URL gambar halaman"
+                className="flex-1 rounded-lg border border-white/[0.1] bg-[#0D0F15] px-3 py-2 text-sm text-white focus:border-[#E11D48] focus:outline-none"
+              />
+              <input
+                type="text"
+                value={newPageCaption}
+                onChange={(e) => setNewPageCaption(e.target.value)}
+                placeholder="Keterangan (opsional)"
+                aria-label="Keterangan halaman"
+                className="sm:w-44 rounded-lg border border-white/[0.1] bg-[#0D0F15] px-3 py-2 text-sm text-white focus:border-[#E11D48] focus:outline-none"
+              />
+              <button
+                type="submit"
+                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#191D28] px-4 py-2 text-sm font-semibold text-white hover:bg-[#232838] whitespace-nowrap"
+              >
+                <Plus className="h-4 w-4" aria-hidden="true" />
+                Tambah
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {/* Pages Grid */}
+      {loading ? (
+        <div className="py-10 text-center text-sm text-zinc-500">Memuat daftar halaman...</div>
+      ) : pages.length === 0 ? (
+        <div className="rounded-lg border border-white/[0.08] bg-[#13151C] p-10 text-center text-sm text-zinc-400">
+          Belum ada halaman gambar pada chapter ini. Unggah gambar di atas untuk menambahkan
+          halaman.
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4" data-testid="admin-pages-grid">
+          {pages.map((page, idx) => (
+            <div
+              key={page.id}
+              className="flex flex-col rounded-lg border border-white/[0.08] bg-[#13151C] overflow-hidden"
+            >
+              <div className="relative aspect-[3/4] bg-[#0B0C10] overflow-hidden">
+                <img
+                  src={page.imageUrl}
+                  alt={page.caption || `Halaman ${page.pageNumber}`}
+                  loading="lazy"
+                  referrerPolicy="no-referrer"
+                  className="h-full w-full object-cover"
+                />
+                <div className="absolute top-2 left-2 rounded bg-black/80 px-2 py-0.5 font-mono-num text-xs font-semibold text-white">
+                  Hal. {page.pageNumber}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPreviewPage(page)}
+                  aria-label={`Preview halaman ${page.pageNumber}`}
+                  className="absolute top-2 right-2 rounded bg-black/80 p-1.5 text-zinc-200 hover:text-white"
+                >
+                  <Eye className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="p-3 space-y-3">
+                <p className="text-xs text-zinc-400 truncate">
+                  {page.caption || `Halaman ${page.pageNumber}`}
+                </p>
+
+                <div className="flex items-center justify-between gap-1.5">
+                  <div className="inline-flex items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={idx === 0 || reordering}
+                      onClick={() => handleMove(idx, -1)}
+                      aria-label={`Pindah halaman ${page.pageNumber} ke atas`}
+                      className="rounded border border-white/[0.1] p-1.5 text-zinc-300 hover:bg-white/[0.06] hover:text-white disabled:opacity-30"
+                    >
+                      <ArrowUp className="h-3.5 w-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === pages.length - 1 || reordering}
+                      onClick={() => handleMove(idx, 1)}
+                      aria-label={`Pindah halaman ${page.pageNumber} ke bawah`}
+                      className="rounded border border-white/[0.1] p-1.5 text-zinc-300 hover:bg-white/[0.06] hover:text-white disabled:opacity-30"
+                    >
+                      <ArrowDown className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  <div className="inline-flex items-center gap-1">
+                    <label
+                      title="Ganti gambar halaman"
+                      className="cursor-pointer rounded border border-white/[0.1] p-1.5 text-zinc-300 hover:bg-white/[0.06] hover:text-white"
+                    >
+                      <RefreshCw className="h-3.5 w-3.5" />
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp,image/gif"
+                        onChange={(e) => handleReplaceImage(page.id, e)}
+                        className="sr-only"
+                      />
+                    </label>
+                    <button
+                      type="button"
+                      onClick={() => handleDelete(page)}
+                      aria-label={`Hapus halaman ${page.pageNumber}`}
+                      className="rounded border border-white/[0.1] p-1.5 text-rose-400 hover:border-rose-500/40 hover:bg-rose-500/10"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Full Preview Modal */}
+      {previewPage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Preview halaman ${previewPage.pageNumber}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 p-4"
+        >
+          <div className="relative max-w-2xl w-full max-h-[90vh] flex flex-col rounded-xl border border-white/[0.12] bg-[#13151C] overflow-hidden">
+            <div className="flex items-center justify-between border-b border-white/[0.08] px-5 py-3">
+              <span className="font-mono-num text-sm font-semibold text-white">
+                Preview Halaman {previewPage.pageNumber}
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewPage(null)}
+                aria-label="Tutup preview"
+                className="text-zinc-400 hover:text-white p-1"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <div className="overflow-y-auto p-4 bg-[#090A0F]">
+              <img
+                src={previewPage.imageUrl}
+                alt={previewPage.caption || `Halaman ${previewPage.pageNumber}`}
+                referrerPolicy="no-referrer"
+                className="mx-auto w-full h-auto rounded"
+              />
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
