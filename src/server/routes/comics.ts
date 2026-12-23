@@ -8,9 +8,13 @@ import {
   genres,
   mangaGenres,
   mangas,
+  readingHistory,
+  readingProgress,
+  userGenrePreferences,
 } from '../../db/schema.ts';
 import { ensureSeeded } from '../../db/seed.ts';
 import { optionalAuth, type AuthRequest } from '../../middleware/auth.ts';
+import { rankPersonalizedComics } from '../../utils/platform.ts';
 import { isValidComicStatus, isValidComicType } from '../../utils/validation.ts';
 
 const router = Router();
@@ -111,7 +115,7 @@ export async function hydrateMangas<T extends { id: number }>(mangaRows: T[]) {
   });
 }
 
-router.get('/home', async (_req, res) => {
+router.get('/home', optionalAuth, async (req: AuthRequest, res) => {
   try {
     await ensureSeeded();
 
@@ -156,6 +160,10 @@ router.get('/home', async (_req, res) => {
 
     const recommended = hydrated.filter((m) => m.isRecommended).slice(0, 6);
 
+    const recentlyAdded = [...hydrated]
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, 6);
+
     const countMap = new Map<number, number>();
     for (const row of genreCounts) {
       countMap.set(row.genreId, row.total);
@@ -168,12 +176,127 @@ router.get('/home', async (_req, res) => {
       }))
       .filter((g) => g.mangaCount > 0);
 
+    let continueReading: unknown[] = [];
+    let recentlyRead: unknown[] = [];
+    let personalized: unknown[] = [];
+
+    if (req.authUser) {
+      const userId = req.authUser.id;
+      const mangaMap = new Map(hydrated.map((m) => [m.id, m]));
+      const [progRows, histRows, prefRows, bmRows] = await Promise.all([
+        db
+          .select({
+            id: readingProgress.id,
+            mangaId: readingProgress.mangaId,
+            chapterId: readingProgress.chapterId,
+            pageNumber: readingProgress.pageNumber,
+            scrollPercent: readingProgress.scrollPercent,
+            lastReadAt: readingProgress.lastReadAt,
+            chapterNumber: chapters.chapterNumber,
+            chapterTitle: chapters.title,
+            readMode: chapters.readMode,
+          })
+          .from(readingProgress)
+          .innerJoin(chapters, eq(readingProgress.chapterId, chapters.id))
+          .where(eq(readingProgress.userId, userId))
+          .orderBy(desc(readingProgress.lastReadAt))
+          .limit(6),
+        db
+          .select({
+            id: readingHistory.id,
+            mangaId: readingHistory.mangaId,
+            chapterId: readingHistory.chapterId,
+            pageNumber: readingHistory.pageNumber,
+            lastReadAt: readingHistory.lastReadAt,
+            chapterNumber: chapters.chapterNumber,
+            chapterTitle: chapters.title,
+            readMode: chapters.readMode,
+          })
+          .from(readingHistory)
+          .innerJoin(chapters, eq(readingHistory.chapterId, chapters.id))
+          .where(eq(readingHistory.userId, userId))
+          .orderBy(desc(readingHistory.lastReadAt))
+          .limit(6),
+        db
+          .select({ genreId: userGenrePreferences.genreId })
+          .from(userGenrePreferences)
+          .where(eq(userGenrePreferences.userId, userId)),
+        db
+          .select({ mangaId: bookmarks.mangaId })
+          .from(bookmarks)
+          .where(eq(bookmarks.userId, userId)),
+      ]);
+
+      continueReading = progRows
+        .filter((p) => mangaMap.has(p.mangaId))
+        .map((p) => ({
+          id: p.id,
+          mangaId: p.mangaId,
+          chapterId: p.chapterId,
+          pageNumber: p.pageNumber,
+          scrollPercent: p.scrollPercent,
+          lastReadAt: p.lastReadAt,
+          manga: mangaMap.get(p.mangaId),
+          chapter: {
+            id: p.chapterId,
+            chapterNumber: p.chapterNumber,
+            title: p.chapterTitle,
+            publishedAt: p.lastReadAt,
+            readMode: p.readMode,
+          },
+        }));
+
+      recentlyRead = histRows
+        .filter((h) => mangaMap.has(h.mangaId))
+        .map((h) => ({
+          id: h.id,
+          mangaId: h.mangaId,
+          chapterId: h.chapterId,
+          pageNumber: h.pageNumber,
+          lastReadAt: h.lastReadAt,
+          manga: mangaMap.get(h.mangaId),
+          chapter: {
+            id: h.chapterId,
+            chapterNumber: h.chapterNumber,
+            title: h.chapterTitle,
+            publishedAt: h.lastReadAt,
+            readMode: h.readMode,
+          },
+        }));
+
+      const interactedIds = Array.from(
+        new Set([...bmRows.map((b) => b.mangaId), ...histRows.map((h) => h.mangaId)]),
+      );
+      const interactedSet = new Set(interactedIds);
+      const weights = new Map<number, number>();
+      const authors = new Set<string>();
+      for (const c of hydrated) {
+        if (interactedSet.has(c.id)) {
+          if (c.author) authors.add(c.author.trim().toLowerCase());
+          for (const g of c.genres) weights.set(g.id, (weights.get(g.id) ?? 0) + 1);
+        }
+      }
+
+      personalized = rankPersonalizedComics({
+        catalog: hydrated,
+        preferredGenreIds: prefRows.map((p) => p.genreId),
+        interactedMangaIds: interactedIds,
+        interactedGenreWeights: weights,
+        interactedAuthors: authors,
+        limit: 6,
+      });
+    }
+
     res.json({
       featured,
       trending,
       popular,
       latestUpdates,
+      recentlyAdded,
       recommended: recommended.length > 0 ? recommended : hydrated.slice(0, 6),
+      continueReading,
+      recentlyRead,
+      personalized,
       genres: activeGenres.length > 0 ? activeGenres : allGenres.map((g) => ({ ...g, mangaCount: 0 })),
     });
   } catch (error) {
@@ -225,6 +348,9 @@ router.get('/mangas', async (req, res) => {
     const type = typeof req.query['type'] === 'string' ? req.query['type'].trim() : '';
     const genreSlug = typeof req.query['genre'] === 'string' ? req.query['genre'].trim() : '';
     const status = typeof req.query['status'] === 'string' ? req.query['status'].trim() : '';
+    const country = typeof req.query['country'] === 'string' ? req.query['country'].trim() : '';
+    const yearRaw = typeof req.query['year'] === 'string' ? req.query['year'].trim() : '';
+    const year = yearRaw ? Number.parseInt(yearRaw, 10) : null;
     const sort = typeof req.query['sort'] === 'string' ? req.query['sort'].trim() : 'popular';
     const page = Math.max(1, Number.parseInt(String(req.query['page'] ?? '1'), 10) || 1);
     const limit = Math.min(24, Math.max(1, Number.parseInt(String(req.query['limit'] ?? '12'), 10) || 12));
@@ -249,6 +375,14 @@ router.get('/mangas', async (req, res) => {
 
     if (status && isValidComicStatus(status)) {
       conditions.push(eq(mangas.status, status));
+    }
+
+    if (country) {
+      conditions.push(eq(mangas.countryOfOrigin, country));
+    }
+
+    if (year !== null && Number.isInteger(year) && year >= 1800 && year <= 2100) {
+      conditions.push(eq(mangas.publicationYear, year));
     }
 
     if (genreSlug) {
@@ -307,9 +441,29 @@ router.get('/mangas', async (req, res) => {
       .offset((page - 1) * limit);
 
     const items = await hydrateMangas(rows);
+    const [countryRows, yearRows] = await Promise.all([
+      db
+        .selectDistinct({ country: mangas.countryOfOrigin })
+        .from(mangas)
+        .where(PUBLIC_MANGA_FILTER),
+      db
+        .selectDistinct({ year: mangas.publicationYear })
+        .from(mangas)
+        .where(PUBLIC_MANGA_FILTER),
+    ]);
+
+    const countries = countryRows
+      .map((r) => r.country)
+      .filter((c): c is string => Boolean(c))
+      .sort();
+    const years = yearRows
+      .map((r) => r.year)
+      .filter((y): y is number => typeof y === 'number')
+      .sort((a, b) => b - a);
 
     res.json({
       items,
+      facets: { countries, years },
       pagination: {
         page,
         limit,
@@ -378,9 +532,76 @@ router.get('/mangas/:slug', optionalAuth, async (req: AuthRequest, res) => {
     const pageCountMap = new Map<number, number>();
     for (const row of pageCounts) pageCountMap.set(row.chapterId, row.total);
 
+    // Targeted queries for related comics (shared genres) and same-author comics (avoids full-catalog scan)
+    const genreIds = genreRows.map((g) => g.id);
+    const authorValue = (manga.author ?? '').trim();
+
+    const [relatedCandidateIds, sameAuthorRows] = await Promise.all([
+      genreIds.length > 0
+        ? db
+            .select({
+              mangaId: mangaGenres.mangaId,
+              overlap: count(),
+            })
+            .from(mangaGenres)
+            .innerJoin(mangas, eq(mangaGenres.mangaId, mangas.id))
+            .where(
+              and(
+                inArray(mangaGenres.genreId, genreIds),
+                sql`${mangaGenres.mangaId} <> ${manga.id}`,
+                PUBLIC_MANGA_FILTER,
+              ),
+            )
+            .groupBy(mangaGenres.mangaId)
+            .orderBy(desc(count()), desc(mangas.viewsCount))
+            .limit(6)
+        : Promise.resolve([]),
+      authorValue
+        ? db
+            .select()
+            .from(mangas)
+            .where(
+              and(
+                ilike(mangas.author, authorValue),
+                sql`${mangas.id} <> ${manga.id}`,
+                PUBLIC_MANGA_FILTER,
+              ),
+            )
+            .orderBy(desc(mangas.viewsCount))
+            .limit(6)
+        : Promise.resolve([]),
+    ]);
+
+    const relatedRows =
+      relatedCandidateIds.length > 0
+        ? await db
+            .select()
+            .from(mangas)
+            .where(
+              and(
+                inArray(
+                  mangas.id,
+                  relatedCandidateIds.map((r) => r.mangaId),
+                ),
+                PUBLIC_MANGA_FILTER,
+              ),
+            )
+        : [];
+
+    const relatedMap = new Map(relatedRows.map((r) => [r.id, r]));
+    const orderedRelatedRows = relatedCandidateIds
+      .map((r) => relatedMap.get(r.mangaId))
+      .filter((m): m is typeof manga => Boolean(m));
+
+    const [relatedComics, sameAuthorComics, [selfHydrated]] = await Promise.all([
+      hydrateMangas(orderedRelatedRows),
+      hydrateMangas(sameAuthorRows),
+      hydrateMangas([manga]),
+    ]);
+
     res.json({
       manga: {
-        ...manga,
+        ...(selfHydrated ?? manga),
         viewsCount: manga.viewsCount + 1,
         genres: genreRows,
       },
@@ -389,6 +610,8 @@ router.get('/mangas/:slug', optionalAuth, async (req: AuthRequest, res) => {
         pageCount: pageCountMap.get(ch.id) ?? 0,
       })),
       isBookmarked: bookmarkRows.length > 0,
+      relatedComics,
+      sameAuthorComics,
     });
   } catch (error) {
     console.error('Failed to fetch manga detail:', error);

@@ -34,6 +34,17 @@ import {
 } from '../utils/serverUpload.ts';
 import { getStorageConfigSummary, imageStorage } from '../utils/storage.ts';
 import {
+  clampRatingScore,
+  computeRatingSummary,
+  isSafeInternalPath,
+  isValidNotificationType,
+  normalizePageNumber,
+  normalizeScrollPercent,
+  rankPersonalizedComics,
+  sanitizePlainText,
+  validateReviewContent,
+} from '../utils/platform.ts';
+import {
   isSafeExternalUrl,
   isSafeImageUrl,
   isValidComicStatus,
@@ -60,6 +71,7 @@ interface MockUser {
   email: string;
   passwordHash: string | null;
   role: 'USER' | 'ADMIN';
+  avatarUrl?: string | null;
   isActive: boolean;
   createdAt: Date;
   updatedAt: Date;
@@ -228,6 +240,11 @@ export function createMockApiRouter(isProd: boolean): Router {
   let nextPageId = 1;
   let nextBookmarkId = 1;
   let nextActivityId = 1;
+  let nextProgressId = 1;
+  let nextHistoryId = 1;
+  let nextReviewId = 1;
+  let nextNotificationId = 1;
+  let nextImportLogId = 1;
 
   const users: MockUser[] = [];
   const genres: MockGenre[] = [];
@@ -237,6 +254,58 @@ export function createMockApiRouter(isProd: boolean): Router {
   const chapterPages: MockPage[] = [];
   const bookmarks: MockBookmark[] = [];
   const activityLogs: MockActivity[] = [];
+  const readingProgressList: Array<{
+    id: number;
+    userId: number;
+    mangaId: number;
+    chapterId: number;
+    pageNumber: number;
+    scrollPercent: number;
+    lastReadAt: Date;
+  }> = [];
+  const readingHistoryList: Array<{
+    id: number;
+    userId: number;
+    mangaId: number;
+    chapterId: number;
+    pageNumber: number;
+    lastReadAt: Date;
+  }> = [];
+  const userGenrePrefs: Array<{ userId: number; genreId: number }> = [];
+  const mangaRatingsList: Array<{ userId: number; mangaId: number; score: number; updatedAt: Date }> = [];
+  const mangaReviewsList: Array<{
+    id: number;
+    userId: number;
+    mangaId: number;
+    rating: number | null;
+    content: string;
+    isHidden: boolean;
+    moderationNote: string | null;
+    likesCount: number;
+    createdAt: Date;
+    updatedAt: Date;
+  }> = [];
+  const reviewLikesSet = new Set<string>();
+  const notificationsList: Array<{
+    id: number;
+    userId: number;
+    type: 'SYSTEM' | 'CHAPTER_UPDATE' | 'BOOKMARK_UPDATE' | 'REVIEW_MODERATION';
+    title: string;
+    message: string;
+    linkUrl: string | null;
+    isRead: boolean;
+    createdAt: Date;
+  }> = [];
+  const importLogsList: Array<{
+    id: number;
+    actorName: string;
+    sourceProvider: string;
+    externalId: string | null;
+    title: string | null;
+    status: string;
+    message: string | null;
+    createdAt: Date;
+  }> = [];
 
   // Seed legacy demo comics first (never deleted; hidden once real catalog import succeeds)
   const now = new Date();
@@ -1145,7 +1214,7 @@ export function createMockApiRouter(isProd: boolean): Router {
   });
 
   // Public comic routes
-  router.get('/home', async (_req, res) => {
+  router.get('/home', optionalAuth, async (req: MockRequest, res) => {
     await ensureRealCatalogLoaded();
     const publicMangas = mangas
       .filter(isPublicManga)
@@ -1167,6 +1236,9 @@ export function createMockApiRouter(isProd: boolean): Router {
         return bTime - aTime;
       })
       .slice(0, 6);
+    const recentlyAdded = [...hydrated]
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .slice(0, 6);
     const recommended = hydrated.filter((m) => m.isRecommended).slice(0, 6);
 
     const publicIds = new Set(publicMangas.map((m) => m.id));
@@ -1179,12 +1251,72 @@ export function createMockApiRouter(isProd: boolean): Router {
       }));
     const activeGenres = genresWithCount.filter((g) => g.mangaCount > 0);
 
+    let continueReading: unknown[] = [];
+    let recentlyRead: unknown[] = [];
+    let personalized: unknown[] = [];
+    if (req.mockUser) {
+      const uid = req.mockUser.id;
+      const mangaMap = new Map(hydrated.map((m) => [m.id, m]));
+      const chMap = new Map(chapters.map((c) => [c.id, c]));
+      continueReading = readingProgressList
+        .filter((p) => p.userId === uid && mangaMap.has(p.mangaId) && chMap.has(p.chapterId))
+        .sort((a, b) => b.lastReadAt.getTime() - a.lastReadAt.getTime())
+        .slice(0, 6)
+        .map((p) => {
+          const ch = chMap.get(p.chapterId)!;
+          return {
+            ...p,
+            manga: mangaMap.get(p.mangaId),
+            chapter: { id: ch.id, chapterNumber: ch.chapterNumber, title: ch.title, publishedAt: ch.publishedAt, readMode: ch.readMode },
+          };
+        });
+      recentlyRead = readingHistoryList
+        .filter((h) => h.userId === uid && mangaMap.has(h.mangaId) && chMap.has(h.chapterId))
+        .sort((a, b) => b.lastReadAt.getTime() - a.lastReadAt.getTime())
+        .slice(0, 6)
+        .map((h) => {
+          const ch = chMap.get(h.chapterId)!;
+          return {
+            ...h,
+            manga: mangaMap.get(h.mangaId),
+            chapter: { id: ch.id, chapterNumber: ch.chapterNumber, title: ch.title, publishedAt: ch.publishedAt, readMode: ch.readMode },
+          };
+        });
+      const interactedIds = Array.from(
+        new Set([
+          ...bookmarks.filter((b) => b.userId === uid).map((b) => b.mangaId),
+          ...readingHistoryList.filter((h) => h.userId === uid).map((h) => h.mangaId),
+        ]),
+      );
+      const interactedSet = new Set(interactedIds);
+      const weights = new Map<number, number>();
+      const authors = new Set<string>();
+      for (const c of hydrated) {
+        if (interactedSet.has(c.id)) {
+          if (c.author) authors.add(c.author.trim().toLowerCase());
+          for (const g of c.genres) weights.set(g.id, (weights.get(g.id) ?? 0) + 1);
+        }
+      }
+      personalized = rankPersonalizedComics({
+        catalog: hydrated,
+        preferredGenreIds: userGenrePrefs.filter((p) => p.userId === uid).map((p) => p.genreId),
+        interactedMangaIds: interactedIds,
+        interactedGenreWeights: weights,
+        interactedAuthors: authors,
+        limit: 6,
+      });
+    }
+
     res.json({
       featured,
       trending,
       popular,
       latestUpdates,
+      recentlyAdded,
       recommended: recommended.length > 0 ? recommended : hydrated.slice(0, 6),
+      continueReading,
+      recentlyRead,
+      personalized,
       genres: activeGenres.length > 0 ? activeGenres : genresWithCount,
     });
   });
@@ -1209,11 +1341,15 @@ export function createMockApiRouter(isProd: boolean): Router {
     const type = typeof req.query['type'] === 'string' ? req.query['type'].trim() : '';
     const genreSlug = typeof req.query['genre'] === 'string' ? req.query['genre'].trim() : '';
     const status = typeof req.query['status'] === 'string' ? req.query['status'].trim() : '';
+    const country = typeof req.query['country'] === 'string' ? req.query['country'].trim() : '';
+    const yearRaw = typeof req.query['year'] === 'string' ? req.query['year'].trim() : '';
+    const year = yearRaw ? Number.parseInt(yearRaw, 10) : null;
     const sort = typeof req.query['sort'] === 'string' ? req.query['sort'].trim() : 'popular';
     const page = Math.max(1, Number.parseInt(String(req.query['page'] ?? '1'), 10) || 1);
     const limit = Math.min(24, Math.max(1, Number.parseInt(String(req.query['limit'] ?? '12'), 10) || 12));
 
-    let filtered = mangas.filter(isPublicManga);
+    const allPublic = mangas.filter(isPublicManga);
+    let filtered = [...allPublic];
 
     if (q) {
       filtered = filtered.filter((m) =>
@@ -1228,10 +1364,16 @@ export function createMockApiRouter(isProd: boolean): Router {
     if (status && isValidComicStatus(status)) {
       filtered = filtered.filter((m) => m.status === status);
     }
+    if (country) {
+      filtered = filtered.filter((m) => m.countryOfOrigin === country);
+    }
+    if (year !== null && Number.isInteger(year) && year >= 1800 && year <= 2100) {
+      filtered = filtered.filter((m) => m.publicationYear === year);
+    }
     if (genreSlug) {
       const targetGenre = genres.find((g) => g.slug === genreSlug);
       if (!targetGenre) {
-        res.json({ items: [], pagination: { page, limit, total: 0, totalPages: 0 } });
+        res.json({ items: [], facets: { countries: [], years: [] }, pagination: { page, limit, total: 0, totalPages: 0 } });
         return;
       }
       const matchingIds = new Set(
@@ -1247,10 +1389,18 @@ export function createMockApiRouter(isProd: boolean): Router {
       return b.viewsCount - a.viewsCount;
     });
 
+    const countries = Array.from(
+      new Set(allPublic.map((m) => m.countryOfOrigin).filter((c): c is string => Boolean(c))),
+    ).sort();
+    const years = Array.from(
+      new Set(allPublic.map((m) => m.publicationYear).filter((y): y is number => typeof y === 'number')),
+    ).sort((a, b) => b - a);
+
     const total = filtered.length;
     const paged = filtered.slice((page - 1) * limit, page * limit).map(hydrateManga);
     res.json({
       items: paged,
+      facets: { countries, years },
       pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
     });
   });
@@ -1284,10 +1434,29 @@ export function createMockApiRouter(isProd: boolean): Router {
       ? bookmarks.some((b) => b.userId === req.mockUser!.id && b.mangaId === manga.id)
       : false;
 
+    const allHydrated = mangas.filter(isPublicManga).map(hydrateManga);
+    const genreSet = new Set(genreIds);
+    const relatedComics = allHydrated
+      .filter((m) => m.id !== manga.id)
+      .map((m) => ({ manga: m, overlap: m.genres.filter((g) => genreSet.has(g.id)).length }))
+      .filter((x) => x.overlap > 0)
+      .sort((a, b) => b.overlap - a.overlap || b.manga.viewsCount - a.manga.viewsCount)
+      .slice(0, 6)
+      .map((x) => x.manga);
+
+    const authorKey = (manga.author ?? '').trim().toLowerCase();
+    const sameAuthorComics = authorKey
+      ? allHydrated
+          .filter((m) => m.id !== manga.id && (m.author ?? '').trim().toLowerCase() === authorKey)
+          .slice(0, 6)
+      : [];
+
     res.json({
       manga: { ...manga, genres: mangaGenres },
       chapters: mangaChapters,
       isBookmarked,
+      relatedComics,
+      sameAuthorComics,
     });
   });
 
@@ -1391,6 +1560,404 @@ export function createMockApiRouter(isProd: boolean): Router {
     res.json({ bookmarked: false, mangaId });
   });
 
+  // User profile, favorite genres, reading progress/history, recommendations, ratings/reviews, notifications
+  router.get('/profile', requireAuth, async (req: MockRequest, res) => {
+    await ensureRealCatalogLoaded();
+    const uid = req.mockUser!.id;
+    const bmCount = bookmarks.filter((b) => b.userId === uid).length;
+    const histRows = readingHistoryList.filter((h) => h.userId === uid);
+    const readMangaIds = Array.from(new Set(histRows.map((h) => h.mangaId)));
+    const topGenresMap = new Map<number, { id: number; name: string; slug: string; count: number }>();
+    for (const mId of readMangaIds) {
+      for (const link of mangaGenreLinks.filter((l) => l.mangaId === mId)) {
+        const g = genres.find((x) => x.id === link.genreId);
+        if (!g) continue;
+        const cur = topGenresMap.get(g.id) ?? { id: g.id, name: g.name, slug: g.slug, count: 0 };
+        cur.count += 1;
+        topGenresMap.set(g.id, cur);
+      }
+    }
+    const favoriteGenres = userGenrePrefs
+      .filter((p) => p.userId === uid)
+      .map((p) => genres.find((g) => g.id === p.genreId))
+      .filter((g): g is MockGenre => Boolean(g))
+      .map((g) => ({ id: g.id, name: g.name, slug: g.slug }));
+    const fullUser = users.find((u) => u.id === uid);
+    res.json({
+      user: fullUser ? toSafeUser(fullUser) : req.mockUser!,
+      favoriteGenres,
+      stats: {
+        totalBookmarks: bmCount,
+        totalChaptersRead: histRows.length,
+        totalComicsRead: readMangaIds.length,
+        topGenres: Array.from(topGenresMap.values()).sort((a, b) => b.count - a.count).slice(0, 5),
+        recentActivityCount: histRows.length,
+      },
+    });
+  });
+
+  router.patch('/profile', requireAuth, (req: MockRequest, res) => {
+    const name = typeof req.body?.name === 'string' ? sanitizePlainText(req.body.name, 80) : '';
+    const avatarRaw =
+      req.body?.avatarUrl !== undefined ? String(req.body.avatarUrl ?? '').trim() : undefined;
+    if (name.length < 2) {
+      res.status(400).json({ error: 'Nama tampilan minimal 2 karakter.' });
+      return;
+    }
+    if (avatarRaw && !isSafeImageUrl(avatarRaw)) {
+      res.status(400).json({ error: 'URL foto profil tidak valid.' });
+      return;
+    }
+    const target = users.find((u) => u.id === req.mockUser!.id);
+    if (!target) {
+      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+      return;
+    }
+    target.name = name;
+    if (avatarRaw !== undefined) target.avatarUrl = avatarRaw || null;
+    target.updatedAt = new Date();
+    res.json({ user: toSafeUser(target) });
+  });
+
+  router.get('/profile/genres', requireAuth, (req: MockRequest, res) => {
+    const uid = req.mockUser!.id;
+    const saved = userGenrePrefs
+      .filter((p) => p.userId === uid)
+      .map((p) => genres.find((g) => g.id === p.genreId))
+      .filter((g): g is MockGenre => Boolean(g))
+      .map((g) => ({ id: g.id, name: g.name, slug: g.slug }));
+    res.json({ genres: saved });
+  });
+
+  router.put('/profile/genres', requireAuth, (req: MockRequest, res) => {
+    const uid = req.mockUser!.id;
+    const rawIds: unknown[] = Array.isArray(req.body?.genreIds) ? req.body.genreIds : [];
+    const ids = Array.from(
+      new Set(rawIds.map((id) => Number.parseInt(String(id), 10)).filter((n) => Number.isInteger(n) && n > 0)),
+    ).slice(0, 20);
+    const validIds = ids.filter((id) => genres.some((g) => g.id === id));
+    if (validIds.length !== ids.length) {
+      res.status(400).json({ error: 'Terdapat ID genre yang tidak valid.' });
+      return;
+    }
+    for (let i = userGenrePrefs.length - 1; i >= 0; i--) {
+      if (userGenrePrefs[i].userId === uid) userGenrePrefs.splice(i, 1);
+    }
+    for (const gid of validIds) userGenrePrefs.push({ userId: uid, genreId: gid });
+    const saved = validIds
+      .map((id) => genres.find((g) => g.id === id)!)
+      .map((g) => ({ id: g.id, name: g.name, slug: g.slug }));
+    res.json({ genres: saved });
+  });
+
+  router.get('/reading-progress', requireAuth, async (req: MockRequest, res) => {
+    await ensureRealCatalogLoaded();
+    const uid = req.mockUser!.id;
+    const items = readingProgressList
+      .filter((p) => p.userId === uid)
+      .sort((a, b) => b.lastReadAt.getTime() - a.lastReadAt.getTime())
+      .map((p) => {
+        const m = mangas.find((x) => x.id === p.mangaId && isPublicManga(x));
+        const ch = chapters.find((x) => x.id === p.chapterId);
+        if (!m || !ch) return null;
+        return {
+          ...p,
+          manga: hydrateManga(m),
+          chapter: { id: ch.id, chapterNumber: ch.chapterNumber, title: ch.title, publishedAt: ch.publishedAt, readMode: ch.readMode },
+        };
+      })
+      .filter(Boolean);
+    res.json({ items });
+  });
+
+  router.put('/reading-progress', requireAuth, (req: MockRequest, res) => {
+    const uid = req.mockUser!.id;
+    const mangaId = Number.parseInt(String(req.body?.mangaId ?? ''), 10);
+    const chapterId = Number.parseInt(String(req.body?.chapterId ?? ''), 10);
+    const pageNumber = normalizePageNumber(req.body?.pageNumber);
+    const scrollPercent = normalizeScrollPercent(req.body?.scrollPercent);
+    const ch = chapters.find((c) => c.id === chapterId && c.mangaId === mangaId);
+    if (!ch) {
+      res.status(404).json({ error: 'Chapter tidak ditemukan untuk komik ini.' });
+      return;
+    }
+    const ts = new Date();
+    let prog = readingProgressList.find((p) => p.userId === uid && p.mangaId === mangaId);
+    if (prog) {
+      prog.chapterId = chapterId;
+      prog.pageNumber = pageNumber;
+      prog.scrollPercent = scrollPercent;
+      prog.lastReadAt = ts;
+    } else {
+      prog = { id: nextProgressId++, userId: uid, mangaId, chapterId, pageNumber, scrollPercent, lastReadAt: ts };
+      readingProgressList.push(prog);
+    }
+    let hist = readingHistoryList.find((h) => h.userId === uid && h.chapterId === chapterId);
+    if (hist) {
+      hist.pageNumber = pageNumber;
+      hist.lastReadAt = ts;
+    } else {
+      hist = { id: nextHistoryId++, userId: uid, mangaId, chapterId, pageNumber, lastReadAt: ts };
+      readingHistoryList.push(hist);
+    }
+    res.json({ progress: prog });
+  });
+
+  router.get('/reading-history', requireAuth, async (req: MockRequest, res) => {
+    await ensureRealCatalogLoaded();
+    const uid = req.mockUser!.id;
+    const items = readingHistoryList
+      .filter((h) => h.userId === uid)
+      .sort((a, b) => b.lastReadAt.getTime() - a.lastReadAt.getTime())
+      .map((h) => {
+        const m = mangas.find((x) => x.id === h.mangaId && isPublicManga(x));
+        const ch = chapters.find((x) => x.id === h.chapterId);
+        if (!m || !ch) return null;
+        return {
+          ...h,
+          manga: hydrateManga(m),
+          chapter: { id: ch.id, chapterNumber: ch.chapterNumber, title: ch.title, publishedAt: ch.publishedAt, readMode: ch.readMode },
+        };
+      })
+      .filter(Boolean);
+    res.json({ items });
+  });
+
+  router.delete('/reading-history/:id', requireAuth, (req: MockRequest, res) => {
+    const id = Number.parseInt(String(req.params['id'] ?? ''), 10);
+    const idx = readingHistoryList.findIndex((h) => h.id === id && h.userId === req.mockUser!.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Riwayat bacaan tidak ditemukan.' });
+      return;
+    }
+    readingHistoryList.splice(idx, 1);
+    res.json({ deletedId: id });
+  });
+
+  router.delete('/reading-history', requireAuth, (req: MockRequest, res) => {
+    const uid = req.mockUser!.id;
+    for (let i = readingHistoryList.length - 1; i >= 0; i--) {
+      if (readingHistoryList[i].userId === uid) readingHistoryList.splice(i, 1);
+    }
+    for (let i = readingProgressList.length - 1; i >= 0; i--) {
+      if (readingProgressList[i].userId === uid) readingProgressList.splice(i, 1);
+    }
+    res.json({ cleared: true });
+  });
+
+  router.get('/recommendations', requireAuth, async (req: MockRequest, res) => {
+    await ensureRealCatalogLoaded();
+    const uid = req.mockUser!.id;
+    const hydrated = mangas.filter(isPublicManga).map(hydrateManga);
+    const interactedIds = Array.from(
+      new Set([
+        ...bookmarks.filter((b) => b.userId === uid).map((b) => b.mangaId),
+        ...readingHistoryList.filter((h) => h.userId === uid).map((h) => h.mangaId),
+      ]),
+    );
+    const interactedSet = new Set(interactedIds);
+    const weights = new Map<number, number>();
+    const authors = new Set<string>();
+    for (const c of hydrated) {
+      if (interactedSet.has(c.id)) {
+        if (c.author) authors.add(c.author.trim().toLowerCase());
+        for (const g of c.genres) weights.set(g.id, (weights.get(g.id) ?? 0) + 1);
+      }
+    }
+    res.json({
+      items: rankPersonalizedComics({
+        catalog: hydrated,
+        preferredGenreIds: userGenrePrefs.filter((p) => p.userId === uid).map((p) => p.genreId),
+        interactedMangaIds: interactedIds,
+        interactedGenreWeights: weights,
+        interactedAuthors: authors,
+        limit: 6,
+      }),
+    });
+  });
+
+  router.get('/mangas/:slug/reviews', optionalAuth, async (req: MockRequest, res) => {
+    await ensureRealCatalogLoaded();
+    const slug = String(req.params['slug'] ?? '').trim();
+    const manga = mangas.find((m) => m.slug === slug);
+    if (!manga) {
+      res.status(404).json({ error: 'Komik tidak ditemukan.' });
+      return;
+    }
+    const ratingsForManga = mangaRatingsList.filter((r) => r.mangaId === manga.id);
+    const summary = computeRatingSummary(ratingsForManga.map((r) => r.score));
+    const userScore = req.mockUser
+      ? (ratingsForManga.find((r) => r.userId === req.mockUser!.id)?.score ?? null)
+      : null;
+    const reviews = mangaReviewsList
+      .filter((r) => r.mangaId === manga.id && !r.isHidden)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map((r) => {
+        const u = users.find((x) => x.id === r.userId);
+        return {
+          ...r,
+          userName: u?.name ?? 'Pembaca',
+          userAvatarUrl: u?.avatarUrl ?? null,
+          likedByMe: req.mockUser ? reviewLikesSet.has(`${r.id}:${req.mockUser.id}`) : false,
+        };
+      });
+    res.json({ ratingSummary: { ...summary, userScore }, reviews });
+  });
+
+  router.post('/mangas/:slug/rating', requireAuth, (req: MockRequest, res) => {
+    const slug = String(req.params['slug'] ?? '').trim();
+    const score = clampRatingScore(req.body?.score);
+    if (score === null) {
+      res.status(400).json({ error: 'Rating harus berupa angka bulat antara 1 hingga 5.' });
+      return;
+    }
+    const manga = mangas.find((m) => m.slug === slug && isPublicManga(m));
+    if (!manga) {
+      res.status(404).json({ error: 'Komik tidak ditemukan.' });
+      return;
+    }
+    const uid = req.mockUser!.id;
+    const existing = mangaRatingsList.find((r) => r.userId === uid && r.mangaId === manga.id);
+    if (existing) {
+      existing.score = score;
+      existing.updatedAt = new Date();
+    } else {
+      mangaRatingsList.push({ userId: uid, mangaId: manga.id, score, updatedAt: new Date() });
+    }
+    const rev = mangaReviewsList.find((r) => r.userId === uid && r.mangaId === manga.id);
+    if (rev) rev.rating = score;
+    const summary = computeRatingSummary(mangaRatingsList.filter((r) => r.mangaId === manga.id).map((r) => r.score));
+    res.json({ ratingSummary: { ...summary, userScore: score } });
+  });
+
+  router.post('/mangas/:slug/reviews', requireAuth, (req: MockRequest, res) => {
+    const slug = String(req.params['slug'] ?? '').trim();
+    const contentCheck = validateReviewContent(req.body?.content);
+    if (!contentCheck.valid) {
+      res.status(400).json({ error: contentCheck.error });
+      return;
+    }
+    const rawRating = req.body?.rating !== undefined && req.body?.rating !== null ? clampRatingScore(req.body.rating) : null;
+    const manga = mangas.find((m) => m.slug === slug && isPublicManga(m));
+    if (!manga) {
+      res.status(404).json({ error: 'Komik tidak ditemukan.' });
+      return;
+    }
+    const uid = req.mockUser!.id;
+    const ts = new Date();
+    if (rawRating !== null) {
+      const existingR = mangaRatingsList.find((r) => r.userId === uid && r.mangaId === manga.id);
+      if (existingR) { existingR.score = rawRating; existingR.updatedAt = ts; }
+      else mangaRatingsList.push({ userId: uid, mangaId: manga.id, score: rawRating, updatedAt: ts });
+    }
+    let rev = mangaReviewsList.find((r) => r.userId === uid && r.mangaId === manga.id);
+    if (rev) {
+      rev.content = contentCheck.value;
+      if (rawRating !== null) rev.rating = rawRating;
+      rev.isHidden = false;
+      rev.updatedAt = ts;
+    } else {
+      rev = {
+        id: nextReviewId++,
+        userId: uid,
+        mangaId: manga.id,
+        rating: rawRating,
+        content: contentCheck.value,
+        isHidden: false,
+        moderationNote: null,
+        likesCount: 0,
+        createdAt: ts,
+        updatedAt: ts,
+      };
+      mangaReviewsList.push(rev);
+    }
+    res.status(201).json({ review: { ...rev, userName: req.mockUser!.name, likedByMe: false } });
+  });
+
+  router.put('/reviews/:id', requireAuth, (req: MockRequest, res) => {
+    const id = Number.parseInt(String(req.params['id'] ?? ''), 10);
+    const contentCheck = validateReviewContent(req.body?.content);
+    if (!contentCheck.valid) {
+      res.status(400).json({ error: contentCheck.error });
+      return;
+    }
+    const rev = mangaReviewsList.find((r) => r.id === id && r.userId === req.mockUser!.id);
+    if (!rev) {
+      res.status(404).json({ error: 'Review tidak ditemukan atau bukan milik Anda.' });
+      return;
+    }
+    rev.content = contentCheck.value;
+    rev.updatedAt = new Date();
+    res.json({ review: { ...rev, userName: req.mockUser!.name } });
+  });
+
+  router.delete('/reviews/:id', requireAuth, (req: MockRequest, res) => {
+    const id = Number.parseInt(String(req.params['id'] ?? ''), 10);
+    const idx = mangaReviewsList.findIndex((r) => r.id === id && r.userId === req.mockUser!.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Review tidak ditemukan atau bukan milik Anda.' });
+      return;
+    }
+    mangaReviewsList.splice(idx, 1);
+    res.json({ deletedId: id });
+  });
+
+  router.post('/reviews/:id/like', requireAuth, (req: MockRequest, res) => {
+    const id = Number.parseInt(String(req.params['id'] ?? ''), 10);
+    const rev = mangaReviewsList.find((r) => r.id === id && !r.isHidden);
+    if (!rev) {
+      res.status(404).json({ error: 'Review tidak ditemukan.' });
+      return;
+    }
+    const key = `${id}:${req.mockUser!.id}`;
+    if (reviewLikesSet.has(key)) {
+      reviewLikesSet.delete(key);
+      rev.likesCount = Math.max(0, rev.likesCount - 1);
+      res.json({ likedByMe: false, likesCount: rev.likesCount });
+    } else {
+      reviewLikesSet.add(key);
+      rev.likesCount += 1;
+      res.json({ likedByMe: true, likesCount: rev.likesCount });
+    }
+  });
+
+  router.get('/notifications', requireAuth, (req: MockRequest, res) => {
+    const items = notificationsList
+      .filter((n) => n.userId === req.mockUser!.id)
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .slice(0, 30);
+    res.json({ items, unreadCount: items.filter((n) => !n.isRead).length });
+  });
+
+  router.patch('/notifications/:id/read', requireAuth, (req: MockRequest, res) => {
+    const id = Number.parseInt(String(req.params['id'] ?? ''), 10);
+    const n = notificationsList.find((x) => x.id === id && x.userId === req.mockUser!.id);
+    if (!n) {
+      res.status(404).json({ error: 'Notifikasi tidak ditemukan.' });
+      return;
+    }
+    n.isRead = true;
+    res.json({ notification: n });
+  });
+
+  router.post('/notifications/read-all', requireAuth, (req: MockRequest, res) => {
+    for (const n of notificationsList) {
+      if (n.userId === req.mockUser!.id) n.isRead = true;
+    }
+    res.json({ success: true });
+  });
+
+  router.delete('/notifications/:id', requireAuth, (req: MockRequest, res) => {
+    const id = Number.parseInt(String(req.params['id'] ?? ''), 10);
+    const idx = notificationsList.findIndex((x) => x.id === id && x.userId === req.mockUser!.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Notifikasi tidak ditemukan.' });
+      return;
+    }
+    notificationsList.splice(idx, 1);
+    res.json({ deletedId: id });
+  });
+
   // Admin routes (all protected by requireAuth + requireAdmin)
   const adminRouter = Router();
   adminRouter.use(requireAuth, requireAdmin);
@@ -1404,15 +1971,181 @@ export function createMockApiRouter(isProd: boolean): Router {
     res.json({
       stats: {
         totalMangas: mangas.length,
+        totalManga: mangas.filter((m) => m.type === 'Manga').length,
+        totalManhwa: mangas.filter((m) => m.type === 'Manhwa').length,
+        totalManhua: mangas.filter((m) => m.type === 'Manhua').length,
         totalUsers: users.length,
         totalGenres: genres.length,
         totalChapters: chapters.length,
         totalPages: chapterPages.length,
         totalBookmarks: bookmarks.length,
+        totalReviews: mangaReviewsList.length,
       },
       recentMangas,
       recentActivities: activityLogs.slice(0, 12),
     });
+  });
+
+  adminRouter.get('/quality', async (_req, res) => {
+    await ensureRealCatalogLoaded();
+    const items = [...mangas]
+      .sort((a, b) => a.title.localeCompare(b.title))
+      .map((m) => {
+        const issues: string[] = [];
+        if (!m.coverUrl) issues.push('Tidak memiliki cover');
+        if (!mangaGenreLinks.some((l) => l.mangaId === m.id)) issues.push('Genre belum terhubung');
+        if (!m.synopsis || m.synopsis.trim().length < 20) issues.push('Sinopsis belum lengkap');
+        if (!m.author) issues.push('Author belum tersedia');
+        if (!m.sourceUrl && m.sourceProvider !== 'demo_seed') issues.push('Source URL belum tersedia');
+        const chapterCount = chapters.filter((c) => c.mangaId === m.id).length;
+        if (chapterCount === 0) issues.push('Belum ada chapter terdaftar');
+        if (m.importStatus !== 'APPROVED') issues.push(`Status impor: ${m.importStatus}`);
+        return {
+          id: m.id,
+          title: m.title,
+          slug: m.slug,
+          type: m.type,
+          isPublished: m.isPublished,
+          importStatus: m.importStatus,
+          sourceProvider: m.sourceProvider,
+          issues,
+          coverUrl: m.coverUrl,
+          chapterCount,
+        };
+      });
+    res.json({
+      items,
+      summary: {
+        totalComics: items.length,
+        withIssues: items.filter((i) => i.issues.length > 0).length,
+        cleanCount: items.filter((i) => i.issues.length === 0).length,
+      },
+    });
+  });
+
+  adminRouter.get('/reviews', (_req, res) => {
+    const items = [...mangaReviewsList]
+      .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+      .map((r) => ({
+        ...r,
+        userName: users.find((u) => u.id === r.userId)?.name ?? 'Pengguna',
+        mangaTitle: mangas.find((m) => m.id === r.mangaId)?.title ?? '-',
+        mangaSlug: mangas.find((m) => m.id === r.mangaId)?.slug ?? '',
+      }));
+    res.json({ items });
+  });
+
+  adminRouter.patch('/reviews/:id', (req: MockRequest, res) => {
+    const id = Number.parseInt(String(req.params['id'] ?? ''), 10);
+    const rev = mangaReviewsList.find((r) => r.id === id);
+    if (!rev) {
+      res.status(404).json({ error: 'Review tidak ditemukan.' });
+      return;
+    }
+    rev.isHidden = Boolean(req.body?.isHidden);
+    rev.moderationNote =
+      typeof req.body?.moderationNote === 'string'
+        ? sanitizePlainText(req.body.moderationNote, 300) || null
+        : null;
+    rev.updatedAt = new Date();
+    notificationsList.push({
+      id: nextNotificationId++,
+      userId: rev.userId,
+      type: 'REVIEW_MODERATION',
+      title: rev.isHidden ? 'Review Anda disembunyikan' : 'Review Anda dipulihkan',
+      message: rev.moderationNote || (rev.isHidden ? 'Review disembunyikan oleh moderator.' : 'Review Anda kembali tampil.'),
+      linkUrl: null,
+      isRead: false,
+      createdAt: new Date(),
+    });
+    logActivity(req.mockUser, rev.isHidden ? 'HIDE_REVIEW' : 'RESTORE_REVIEW', 'REVIEW', `Review #${id}`);
+    res.json({ review: rev });
+  });
+
+  adminRouter.delete('/reviews/:id', (req: MockRequest, res) => {
+    const id = Number.parseInt(String(req.params['id'] ?? ''), 10);
+    const idx = mangaReviewsList.findIndex((r) => r.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Review tidak ditemukan.' });
+      return;
+    }
+    mangaReviewsList.splice(idx, 1);
+    logActivity(req.mockUser, 'DELETE', 'REVIEW', `Review #${id}`);
+    res.json({ deletedId: id });
+  });
+
+  adminRouter.post('/notifications', (req: MockRequest, res) => {
+    const title = sanitizePlainText(req.body?.title, 120);
+    const message = sanitizePlainText(req.body?.message, 500);
+    const linkUrl = isSafeInternalPath(req.body?.linkUrl);
+    const type = isValidNotificationType(req.body?.type) ? req.body.type : 'SYSTEM';
+    const targetUserId =
+      req.body?.userId !== undefined && req.body?.userId !== null && req.body?.userId !== ''
+        ? Number.parseInt(String(req.body.userId), 10)
+        : null;
+    if (title.length < 3 || message.length < 5) {
+      res.status(400).json({ error: 'Judul minimal 3 karakter dan pesan minimal 5 karakter.' });
+      return;
+    }
+    const recipients = targetUserId
+      ? users.filter((u) => u.id === targetUserId)
+      : users.filter((u) => u.isActive);
+    if (recipients.length === 0) {
+      res.status(404).json({ error: 'Tidak ada penerima yang cocok.' });
+      return;
+    }
+    const ts = new Date();
+    for (const u of recipients) {
+      notificationsList.push({ id: nextNotificationId++, userId: u.id, type, title, message, linkUrl, isRead: false, createdAt: ts });
+    }
+    logActivity(req.mockUser, 'NOTIFY', 'NOTIFICATION', `${title} (${recipients.length} pengguna)`);
+    res.status(201).json({ sentCount: recipients.length });
+  });
+
+  adminRouter.post('/genres/merge', (req: MockRequest, res) => {
+    const sourceId = Number.parseInt(String(req.body?.sourceGenreId ?? ''), 10);
+    const targetId = Number.parseInt(String(req.body?.targetGenreId ?? ''), 10);
+    const srcIdx = genres.findIndex((g) => g.id === sourceId);
+    const tgt = genres.find((g) => g.id === targetId);
+    if (srcIdx === -1 || !tgt || sourceId === targetId) {
+      res.status(400).json({ error: 'Pilih dua genre berbeda yang valid.' });
+      return;
+    }
+    const sourceName = genres[srcIdx].name;
+    let moved = 0;
+    for (let i = mangaGenreLinks.length - 1; i >= 0; i--) {
+      const link = mangaGenreLinks[i];
+      if (link.genreId === sourceId) {
+        if (!mangaGenreLinks.some((x) => x.mangaId === link.mangaId && x.genreId === targetId)) {
+          mangaGenreLinks.push({ mangaId: link.mangaId, genreId: targetId });
+          moved += 1;
+        }
+        mangaGenreLinks.splice(i, 1);
+      }
+    }
+    genres.splice(srcIdx, 1);
+    logActivity(req.mockUser, 'MERGE', 'GENRE', `${sourceName} → ${tgt.name} (${moved} komik)`);
+    res.json({ sourceName, targetName: tgt.name, movedCount: moved });
+  });
+
+  adminRouter.get('/import/logs', (_req, res) => {
+    if (importLogsList.length === 0 && activityLogs.length > 0) {
+      const derived = activityLogs
+        .filter((a) => a.action.includes('IMPORT') || a.action.includes('SYNC'))
+        .map((a) => ({
+          id: nextImportLogId++,
+          actorName: a.actorName,
+          sourceProvider: 'mangadex',
+          externalId: null,
+          title: a.entityName,
+          status: 'SUCCESS',
+          message: a.action,
+          createdAt: a.createdAt,
+        }));
+      res.json({ items: derived });
+      return;
+    }
+    res.json({ items: importLogsList });
   });
 
   adminRouter.post('/upload', upload.single('image'), async (req, res) => {

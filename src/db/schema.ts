@@ -21,6 +21,7 @@ export const users = pgTable(
     email: text('email').notNull().unique(),
     passwordHash: text('password_hash'),
     role: text('role').notNull().default('USER'), // 'USER' | 'ADMIN'
+    avatarUrl: text('avatar_url'),
     isActive: boolean('is_active').notNull().default(true),
     createdAt: timestamp('created_at').defaultNow().notNull(),
     updatedAt: timestamp('updated_at').defaultNow().notNull(),
@@ -87,6 +88,12 @@ export const mangas = pgTable(
     index('mangas_is_demo_idx').on(table.isDemo),
     index('mangas_is_published_idx').on(table.isPublished),
     index('mangas_import_status_idx').on(table.importStatus),
+    index('mangas_public_country_idx').on(
+      table.isPublished,
+      table.importStatus,
+      table.countryOfOrigin,
+    ),
+    index('mangas_publication_year_idx').on(table.publicationYear),
   ],
 );
 
@@ -187,20 +194,193 @@ export const activityLogs = pgTable(
   (table) => [index('activity_logs_created_idx').on(table.createdAt)],
 );
 
+export const readingProgress = pgTable(
+  'reading_progress',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    mangaId: integer('manga_id')
+      .notNull()
+      .references(() => mangas.id, { onDelete: 'cascade' }),
+    chapterId: integer('chapter_id')
+      .notNull()
+      .references(() => chapters.id, { onDelete: 'cascade' }),
+    pageNumber: integer('page_number').notNull().default(1),
+    scrollPercent: real('scroll_percent').notNull().default(0),
+    lastReadAt: timestamp('last_read_at').defaultNow().notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('reading_progress_user_manga_uidx').on(table.userId, table.mangaId),
+    index('reading_progress_user_last_idx').on(table.userId, table.lastReadAt),
+  ],
+);
+
+export const readingHistory = pgTable(
+  'reading_history',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    mangaId: integer('manga_id')
+      .notNull()
+      .references(() => mangas.id, { onDelete: 'cascade' }),
+    chapterId: integer('chapter_id')
+      .notNull()
+      .references(() => chapters.id, { onDelete: 'cascade' }),
+    pageNumber: integer('page_number').notNull().default(1),
+    lastReadAt: timestamp('last_read_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('reading_history_user_chapter_uidx').on(table.userId, table.chapterId),
+    index('reading_history_user_last_idx').on(table.userId, table.lastReadAt),
+  ],
+);
+
+export const userGenrePreferences = pgTable(
+  'user_genre_preferences',
+  {
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    genreId: integer('genre_id')
+      .notNull()
+      .references(() => genres.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.userId, table.genreId] }),
+    index('user_genre_prefs_genre_idx').on(table.genreId),
+  ],
+);
+
+export const mangaRatings = pgTable(
+  'manga_ratings',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    mangaId: integer('manga_id')
+      .notNull()
+      .references(() => mangas.id, { onDelete: 'cascade' }),
+    score: integer('score').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('manga_ratings_user_manga_uidx').on(table.userId, table.mangaId),
+    index('manga_ratings_manga_idx').on(table.mangaId),
+  ],
+);
+
+export const mangaReviews = pgTable(
+  'manga_reviews',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    mangaId: integer('manga_id')
+      .notNull()
+      .references(() => mangas.id, { onDelete: 'cascade' }),
+    rating: integer('rating'),
+    content: text('content').notNull(),
+    isHidden: boolean('is_hidden').notNull().default(false),
+    moderationNote: text('moderation_note'),
+    likesCount: integer('likes_count').notNull().default(0),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    updatedAt: timestamp('updated_at').defaultNow().notNull(),
+  },
+  (table) => [
+    uniqueIndex('manga_reviews_user_manga_uidx').on(table.userId, table.mangaId),
+    index('manga_reviews_manga_idx').on(table.mangaId),
+    index('manga_reviews_hidden_idx').on(table.isHidden),
+  ],
+);
+
+export const reviewLikes = pgTable(
+  'review_likes',
+  {
+    reviewId: integer('review_id')
+      .notNull()
+      .references(() => mangaReviews.id, { onDelete: 'cascade' }),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    primaryKey({ columns: [table.reviewId, table.userId] }),
+    index('review_likes_user_idx').on(table.userId),
+  ],
+);
+
+export const notifications = pgTable(
+  'notifications',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    type: text('type').notNull().default('SYSTEM'), // 'SYSTEM' | 'CHAPTER_UPDATE' | 'BOOKMARK_UPDATE' | 'REVIEW_MODERATION'
+    title: text('title').notNull(),
+    message: text('message').notNull(),
+    linkUrl: text('link_url'),
+    isRead: boolean('is_read').notNull().default(false),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('notifications_user_read_idx').on(table.userId, table.isRead),
+    index('notifications_user_created_idx').on(table.userId, table.createdAt),
+  ],
+);
+
+export const contentImportLogs = pgTable(
+  'content_import_logs',
+  {
+    id: serial('id').primaryKey(),
+    actorId: integer('actor_id').references(() => users.id, { onDelete: 'set null' }),
+    actorName: text('actor_name').notNull(),
+    sourceProvider: text('source_provider').notNull(),
+    externalId: text('external_id'),
+    title: text('title'),
+    status: text('status').notNull(),
+    message: text('message'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [index('content_import_logs_created_idx').on(table.createdAt)],
+);
+
 // Drizzle Relations
 export const usersRelations = relations(users, ({ many }) => ({
   bookmarks: many(bookmarks),
   activityLogs: many(activityLogs),
+  readingProgress: many(readingProgress),
+  readingHistory: many(readingHistory),
+  genrePreferences: many(userGenrePreferences),
+  ratings: many(mangaRatings),
+  reviews: many(mangaReviews),
+  notifications: many(notifications),
 }));
 
 export const genresRelations = relations(genres, ({ many }) => ({
   mangaGenres: many(mangaGenres),
+  userPreferences: many(userGenrePreferences),
 }));
 
 export const mangasRelations = relations(mangas, ({ many }) => ({
   mangaGenres: many(mangaGenres),
   chapters: many(chapters),
   bookmarks: many(bookmarks),
+  readingProgress: many(readingProgress),
+  readingHistory: many(readingHistory),
+  ratings: many(mangaRatings),
+  reviews: many(mangaReviews),
 }));
 
 export const mangaGenresRelations = relations(mangaGenres, ({ one }) => ({

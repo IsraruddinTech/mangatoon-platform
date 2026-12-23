@@ -1,12 +1,15 @@
 import { useState } from 'react';
 import {
   ArrowLeft,
+  Bell,
   BookMarked,
   FileStack,
   Images,
   LayoutDashboard,
   LogOut,
+  MessageSquare,
   ShieldAlert,
+  ShieldCheck,
   Tags,
   Users,
 } from 'lucide-react';
@@ -18,12 +21,24 @@ import { AdminGenres } from '../components/admin/AdminGenres';
 import { AdminChapters } from '../components/admin/AdminChapters';
 import { AdminPages } from '../components/admin/AdminPages';
 import { AdminUsers } from '../components/admin/AdminUsers';
+import { AdminQuality } from '../components/admin/AdminQuality';
+import { AdminReviews } from '../components/admin/AdminReviews';
+import { AdminNotifications } from '../components/admin/AdminNotifications';
 
 interface AdminDashboardProps {
   onNavigate: (path: string) => void;
 }
 
-type AdminSection = 'overview' | 'mangas' | 'genres' | 'chapters' | 'pages' | 'users';
+type AdminSection =
+  | 'overview'
+  | 'mangas'
+  | 'genres'
+  | 'chapters'
+  | 'pages'
+  | 'users'
+  | 'quality'
+  | 'reviews'
+  | 'notifications';
 
 export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
   const { user, loading, logout } = useAuth();
@@ -107,6 +122,9 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
     { id: 'genres', label: 'Genre', icon: Tags },
     { id: 'chapters', label: 'Chapter', icon: FileStack },
     { id: 'pages', label: 'Halaman Gambar', icon: Images },
+    { id: 'quality', label: 'Kualitas Konten', icon: ShieldCheck },
+    { id: 'reviews', label: 'Moderasi Review', icon: MessageSquare },
+    { id: 'notifications', label: 'Notifikasi', icon: Bell },
     { id: 'users', label: 'Pengguna', icon: Users },
   ];
 
@@ -231,6 +249,9 @@ export function AdminDashboard({ onNavigate }: AdminDashboardProps) {
               initialChapterId={pagesContext.chapterId}
             />
           )}
+          {section === 'quality' && <AdminQuality />}
+          {section === 'reviews' && <AdminReviews />}
+          {section === 'notifications' && <AdminNotifications />}
           {section === 'users' && <AdminUsers />}
         </main>
       </div>

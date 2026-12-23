@@ -12,6 +12,9 @@ export function AdminGenres() {
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [saving, setSaving] = useState(false);
+  const [sourceGenreId, setSourceGenreId] = useState('');
+  const [targetGenreId, setTargetGenreId] = useState('');
+  const [merging, setMerging] = useState(false);
 
   const loadGenres = useCallback(async () => {
     setLoading(true);
@@ -74,6 +77,31 @@ export function AdminGenres() {
       setGenres((prev) => prev.filter((item) => item.id !== g.id));
     } catch (err) {
       showToast(err instanceof Error ? err.message : 'Gagal menghapus genre.', 'error');
+    }
+  };
+
+  const handleMerge = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const sourceId = Number.parseInt(sourceGenreId, 10);
+    const targetId = Number.parseInt(targetGenreId, 10);
+    if (!sourceId || !targetId || sourceId === targetId) {
+      showToast('Pilih dua genre yang berbeda untuk digabungkan.', 'error');
+      return;
+    }
+    setMerging(true);
+    try {
+      await apiRequest('/api/admin/genres/merge', {
+        method: 'POST',
+        body: JSON.stringify({ sourceGenreId: sourceId, targetGenreId: targetId }),
+      });
+      showToast('Genre berhasil digabungkan secara aman.', 'success');
+      setSourceGenreId('');
+      setTargetGenreId('');
+      await loadGenres();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Gagal menggabungkan genre.', 'error');
+    } finally {
+      setMerging(false);
     }
   };
 
@@ -142,6 +170,61 @@ export function AdminGenres() {
             >
               <Plus className="h-4 w-4" aria-hidden="true" />
               {saving ? '...' : editingId ? 'Update' : 'Simpan'}
+            </button>
+          </div>
+        </div>
+      </form>
+
+      {/* Safe Merge Genre Tool */}
+      <form
+        onSubmit={handleMerge}
+        className="rounded-lg border border-white/[0.08] bg-[#101219] p-5 space-y-3"
+      >
+        <div>
+          <h2 className="text-sm font-semibold text-white">Gabungkan Genre (Merge Genre)</h2>
+          <p className="text-xs text-zinc-400 mt-0.5">
+            Pindahkan seluruh relasi komik dari genre sumber ke genre tujuan tanpa duplikasi, lalu
+            hapus genre sumber.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-3">
+          <div className="md:col-span-5">
+            <select
+              aria-label="Genre sumber"
+              value={sourceGenreId}
+              onChange={(e) => setSourceGenreId(e.target.value)}
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0D0F15] px-3 py-2 text-sm text-white focus:border-[#E11D48] focus:outline-none"
+            >
+              <option value="">Pilih genre sumber (akan dihapus)</option>
+              {genres.map((g) => (
+                <option key={g.id} value={String(g.id)}>
+                  {g.name} ({g.mangaCount ?? 0})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="md:col-span-5">
+            <select
+              aria-label="Genre tujuan"
+              value={targetGenreId}
+              onChange={(e) => setTargetGenreId(e.target.value)}
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0D0F15] px-3 py-2 text-sm text-white focus:border-[#E11D48] focus:outline-none"
+            >
+              <option value="">Pilih genre tujuan (dipertahankan)</option>
+              {genres.map((g) => (
+                <option key={g.id} value={String(g.id)}>
+                  {g.name} ({g.mangaCount ?? 0})
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="md:col-span-2">
+            <button
+              type="submit"
+              disabled={merging || !sourceGenreId || !targetGenreId}
+              className="w-full rounded-lg border border-[#E11D48]/60 bg-[#E11D48]/15 px-3 py-2 text-xs font-semibold text-rose-200 hover:bg-[#E11D48] hover:text-white transition-colors disabled:opacity-40"
+            >
+              {merging ? '...' : 'Gabungkan'}
             </button>
           </div>
         </div>

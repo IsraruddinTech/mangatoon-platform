@@ -10,6 +10,7 @@ import {
   chapters,
   genres,
   mangaGenres,
+  mangaReviews,
   mangas,
   users,
 } from '../../db/schema.ts';
@@ -183,20 +184,28 @@ router.get('/overview', async (_req, res) => {
 
     const [
       [{ value: totalMangas }],
+      [{ value: totalMangaType }],
+      [{ value: totalManhwaType }],
+      [{ value: totalManhuaType }],
       [{ value: totalUsers }],
       [{ value: totalGenres }],
       [{ value: totalChapters }],
       [{ value: totalPages }],
       [{ value: totalBookmarks }],
+      [{ value: totalReviews }],
       recentMangaRows,
       recentActivities,
     ] = await Promise.all([
       db.select({ value: count() }).from(mangas),
+      db.select({ value: count() }).from(mangas).where(eq(mangas.type, 'Manga')),
+      db.select({ value: count() }).from(mangas).where(eq(mangas.type, 'Manhwa')),
+      db.select({ value: count() }).from(mangas).where(eq(mangas.type, 'Manhua')),
       db.select({ value: count() }).from(users),
       db.select({ value: count() }).from(genres),
       db.select({ value: count() }).from(chapters),
       db.select({ value: count() }).from(chapterPages),
       db.select({ value: count() }).from(bookmarks),
+      db.select({ value: count() }).from(mangaReviews),
       db.select().from(mangas).orderBy(desc(mangas.createdAt)).limit(6),
       db.select().from(activityLogs).orderBy(desc(activityLogs.createdAt)).limit(12),
     ]);
@@ -206,11 +215,15 @@ router.get('/overview', async (_req, res) => {
     res.json({
       stats: {
         totalMangas,
+        totalManga: totalMangaType,
+        totalManhwa: totalManhwaType,
+        totalManhua: totalManhuaType,
         totalUsers,
         totalGenres,
         totalChapters,
         totalPages,
         totalBookmarks,
+        totalReviews,
       },
       recentMangas,
       recentActivities,

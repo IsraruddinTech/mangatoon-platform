@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, RotateCcw, Search, SlidersHorizontal } from 'lucide-react';
+import { ChevronLeft, ChevronRight, RotateCcw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { ComicCard } from '../components/ComicCard';
 import { apiRequest } from '../lib/api';
 import type { Comic, Genre } from '../types/comic';
@@ -17,6 +17,10 @@ interface ExploreResponse {
     total: number;
     totalPages: number;
   };
+  facets?: {
+    countries: string[];
+    years: number[];
+  };
 }
 
 export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
@@ -26,10 +30,14 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
   const [type, setType] = useState(params.get('type') ?? '');
   const [genre, setGenre] = useState(params.get('genre') ?? '');
   const [status, setStatus] = useState(params.get('status') ?? '');
+  const [country, setCountry] = useState(params.get('country') ?? '');
+  const [year, setYear] = useState(params.get('year') ?? '');
   const [sort, setSort] = useState(params.get('sort') ?? 'popular');
   const [page, setPage] = useState(Number.parseInt(params.get('page') ?? '1', 10) || 1);
 
   const [genres, setGenres] = useState<Genre[]>([]);
+  const [countries, setCountries] = useState<string[]>([]);
+  const [years, setYears] = useState<number[]>([]);
   const [items, setItems] = useState<Comic[]>([]);
   const [pagination, setPagination] = useState({ page: 1, limit: 12, total: 0, totalPages: 0 });
   const [loading, setLoading] = useState(true);
@@ -44,9 +52,22 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
     setType(p.get('type') ?? '');
     setGenre(p.get('genre') ?? '');
     setStatus(p.get('status') ?? '');
+    setCountry(p.get('country') ?? '');
+    setYear(p.get('year') ?? '');
     setSort(p.get('sort') ?? 'popular');
     setPage(Number.parseInt(p.get('page') ?? '1', 10) || 1);
   }, [queryString]);
+
+  // 350ms debounced search
+  useEffect(() => {
+    const trimmed = searchInput.trim();
+    if (trimmed === q) return;
+    const timer = window.setTimeout(() => {
+      setPage(1);
+      setQ(trimmed);
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [searchInput, q]);
 
   useEffect(() => {
     apiRequest<{ genres: Genre[] }>('/api/genres')
@@ -63,6 +84,8 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
       if (type) qs.set('type', type);
       if (genre) qs.set('genre', genre);
       if (status) qs.set('status', status);
+      if (country) qs.set('country', country);
+      if (year) qs.set('year', year);
       if (sort) qs.set('sort', sort);
       qs.set('page', String(page));
       qs.set('limit', '12');
@@ -70,12 +93,16 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
       const res = await apiRequest<ExploreResponse>(`/api/mangas?${qs.toString()}`);
       setItems(res.items);
       setPagination(res.pagination);
+      if (res.facets) {
+        if (res.facets.countries.length > 0) setCountries(res.facets.countries);
+        if (res.facets.years.length > 0) setYears(res.facets.years);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Gagal memuat koleksi komik.');
     } finally {
       setLoading(false);
     }
-  }, [q, type, genre, status, sort, page]);
+  }, [q, type, genre, status, country, year, sort, page]);
 
   useEffect(() => {
     fetchComics();
@@ -93,11 +120,22 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
     setType('');
     setGenre('');
     setStatus('');
+    setCountry('');
+    setYear('');
     setSort('popular');
     setPage(1);
   };
 
-  const hasActiveFilter = Boolean(q || type || genre || status || sort !== 'popular');
+  const activeGenreName = genres.find((g) => g.slug === genre)?.name ?? genre;
+  const activeChips: Array<{ key: string; label: string; onClear: () => void }> = [];
+  if (q) activeChips.push({ key: 'q', label: `Pencarian: "${q}"`, onClear: () => { setSearchInput(''); setQ(''); setPage(1); } });
+  if (type) activeChips.push({ key: 'type', label: `Jenis: ${type}`, onClear: () => { setType(''); setPage(1); } });
+  if (genre) activeChips.push({ key: 'genre', label: `Genre: ${activeGenreName}`, onClear: () => { setGenre(''); setPage(1); } });
+  if (status) activeChips.push({ key: 'status', label: `Status: ${status}`, onClear: () => { setStatus(''); setPage(1); } });
+  if (country) activeChips.push({ key: 'country', label: `Negara: ${country}`, onClear: () => { setCountry(''); setPage(1); } });
+  if (year) activeChips.push({ key: 'year', label: `Tahun: ${year}`, onClear: () => { setYear(''); setPage(1); } });
+
+  const hasActiveFilter = activeChips.length > 0 || sort !== 'popular';
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 space-y-8">
@@ -105,7 +143,8 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
         <div>
           <h1 className="font-display text-3xl font-bold text-white">Explore Komik</h1>
           <p className="mt-1 text-sm text-[#9EA4B4]">
-            Temukan Manga, Manhwa, dan Manhua berdasarkan judul, genre, status, dan popularitas.
+            Temukan Manga, Manhwa, dan Manhua berdasarkan judul, genre, negara, tahun rilis, dan
+            popularitas.
           </p>
         </div>
         <p className="text-sm text-[#A1A6B5] font-mono-num">
@@ -118,8 +157,8 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
         aria-label="Pencarian dan filter komik"
         className="rounded-xl border border-white/[0.08] bg-[#13151C] p-5 space-y-5"
       >
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-          <form onSubmit={handleSearchSubmit} className="lg:col-span-5 flex gap-2">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+          <form onSubmit={handleSearchSubmit} className="lg:col-span-4 flex gap-2">
             <div className="relative flex-1">
               <label htmlFor="explore-search" className="sr-only">
                 Cari komik berdasarkan judul atau author
@@ -133,7 +172,7 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
                 type="search"
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
-                placeholder="Cari judul komik atau nama author..."
+                placeholder="Cari judul atau author..."
                 className="w-full rounded-lg border border-white/[0.1] bg-[#0E1016] py-2.5 pl-10 pr-3 text-sm text-white placeholder:text-zinc-500 focus:border-[#E11D48] focus:outline-none focus:ring-1 focus:ring-[#E11D48]"
               />
             </div>
@@ -145,7 +184,7 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
             </button>
           </form>
 
-          <div className="lg:col-span-3">
+          <div className="lg:col-span-2">
             <label htmlFor="filter-genre" className="sr-only">
               Filter berdasarkan genre
             </label>
@@ -156,7 +195,7 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
                 setGenre(e.target.value);
                 setPage(1);
               }}
-              className="w-full rounded-lg border border-white/[0.1] bg-[#0E1016] px-3.5 py-2.5 text-sm text-white focus:border-[#E11D48] focus:outline-none"
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0E1016] px-3 py-2.5 text-sm text-white focus:border-[#E11D48] focus:outline-none"
             >
               <option value="">Semua Genre</option>
               {genres.map((g) => (
@@ -167,13 +206,57 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
             </select>
           </div>
 
-          <div className="lg:col-span-4 flex items-center gap-2">
+          <div className="lg:col-span-2">
+            <label htmlFor="filter-country" className="sr-only">
+              Filter berdasarkan negara
+            </label>
+            <select
+              id="filter-country"
+              value={country}
+              onChange={(e) => {
+                setCountry(e.target.value);
+                setPage(1);
+              }}
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0E1016] px-3 py-2.5 text-sm text-white focus:border-[#E11D48] focus:outline-none"
+            >
+              <option value="">Semua Negara</option>
+              {countries.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="lg:col-span-1">
+            <label htmlFor="filter-year" className="sr-only">
+              Filter berdasarkan tahun rilis
+            </label>
+            <select
+              id="filter-year"
+              value={year}
+              onChange={(e) => {
+                setYear(e.target.value);
+                setPage(1);
+              }}
+              className="w-full rounded-lg border border-white/[0.1] bg-[#0E1016] px-2.5 py-2.5 text-sm text-white font-mono-num focus:border-[#E11D48] focus:outline-none"
+            >
+              <option value="">Tahun</option>
+              {years.map((y) => (
+                <option key={y} value={String(y)}>
+                  {y}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="lg:col-span-3 flex items-center gap-2">
             <label htmlFor="filter-sort" className="sr-only">
               Urutkan komik
             </label>
             <div className="relative flex-1">
               <SlidersHorizontal
-                className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400"
+                className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-zinc-400"
                 aria-hidden="true"
               />
               <select
@@ -183,12 +266,12 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
                   setSort(e.target.value);
                   setPage(1);
                 }}
-                className="w-full rounded-lg border border-white/[0.1] bg-[#0E1016] py-2.5 pl-10 pr-3 text-sm text-white focus:border-[#E11D48] focus:outline-none"
+                className="w-full rounded-lg border border-white/[0.1] bg-[#0E1016] py-2.5 pl-9 pr-3 text-sm text-white focus:border-[#E11D48] focus:outline-none"
               >
-                <option value="popular">Urutkan: Terpopuler</option>
-                <option value="latest">Urutkan: Update Terbaru</option>
-                <option value="rating">Urutkan: Rating Tertinggi</option>
-                <option value="title">Urutkan: Judul A–Z</option>
+                <option value="popular">Terpopuler</option>
+                <option value="latest">Update Terbaru</option>
+                <option value="rating">Rating Tertinggi</option>
+                <option value="title">Judul A–Z</option>
               </select>
             </div>
 
@@ -196,10 +279,11 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
               <button
                 type="button"
                 onClick={handleResetFilters}
-                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#0E1016] px-3.5 py-2.5 text-sm text-zinc-300 hover:text-white hover:border-white/25 transition-colors whitespace-nowrap shrink-0"
+                className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-[#0E1016] px-3 py-2.5 text-sm text-zinc-300 hover:text-white hover:border-white/25 transition-colors whitespace-nowrap shrink-0"
+                title="Reset semua filter"
               >
                 <RotateCcw className="h-4 w-4" aria-hidden="true" />
-                Reset
+                <span className="hidden sm:inline">Reset</span>
               </button>
             )}
           </div>
@@ -253,6 +337,24 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
             </div>
           </div>
         </div>
+
+        {/* Active Filter Indicator */}
+        {activeChips.length > 0 && (
+          <div className="flex flex-wrap items-center gap-2 border-t border-white/[0.06] pt-3.5">
+            <span className="text-xs text-zinc-500">Filter aktif:</span>
+            {activeChips.map((chip) => (
+              <button
+                key={chip.key}
+                type="button"
+                onClick={chip.onClear}
+                className="inline-flex items-center gap-1.5 rounded-md border border-[#E11D48]/35 bg-[#E11D48]/10 px-2.5 py-1 text-xs font-medium text-rose-200 hover:bg-[#E11D48]/20 transition-colors"
+              >
+                {chip.label}
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       {/* Results Grid */}
@@ -283,7 +385,8 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
             Tidak ada komik yang cocok
           </h2>
           <p className="text-sm text-[#9EA4B4] max-w-md mx-auto">
-            Coba ubah kata kunci pencarian atau atur ulang filter genre, jenis, dan status komik.
+            Coba ubah kata kunci pencarian atau atur ulang filter genre, negara, tahun, jenis, dan
+            status komik.
           </p>
           <button
             type="button"

@@ -12,6 +12,8 @@ import {
   ShieldCheck,
   Star,
 } from 'lucide-react';
+import { ComicCard } from '../components/ComicCard';
+import { ComicReviewsSection } from '../components/ComicReviewsSection';
 import { CoverImage } from '../components/CoverImage';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
@@ -28,6 +30,8 @@ interface DetailResponse {
   manga: Comic;
   chapters: ChapterSummary[];
   isBookmarked: boolean;
+  relatedComics?: Comic[];
+  sameAuthorComics?: Comic[];
 }
 
 function formatDateID(dateStr: string): string {
@@ -133,7 +137,7 @@ export function ComicDetailPage({ slug, onNavigate }: ComicDetailPageProps) {
     );
   }
 
-  const { manga, chapters, isBookmarked } = detail;
+  const { manga, chapters, isBookmarked, relatedComics = [], sameAuthorComics = [] } = detail;
   const readableChapters = chapters.filter(
     (c) => c.readMode !== 'external' && (c.pageCount ?? 0) > 0,
   );
@@ -504,6 +508,44 @@ export function ComicDetailPage({ slug, onNavigate }: ComicDetailPageProps) {
           </div>
         )}
       </section>
+
+      {/* Community Ratings & Reviews */}
+      <ComicReviewsSection slug={manga.slug} onNavigate={onNavigate} />
+
+      {/* Same Author Comics */}
+      {sameAuthorComics.length > 0 && (
+        <section aria-labelledby="heading-same-author" className="space-y-5">
+          <div className="border-b border-white/[0.08] pb-3.5">
+            <h2 id="heading-same-author" className="font-display text-2xl font-bold text-white">
+              Komik Lain dari {manga.author}
+            </h2>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-5">
+            {sameAuthorComics.map((comic) => (
+              <ComicCard key={comic.id} comic={comic} onNavigate={onNavigate} />
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Related Comics */}
+      {relatedComics.length > 0 && (
+        <section aria-labelledby="heading-related" className="space-y-5">
+          <div className="border-b border-white/[0.08] pb-3.5">
+            <h2 id="heading-related" className="font-display text-2xl font-bold text-white">
+              Komik Terkait
+            </h2>
+            <p className="mt-1 text-sm text-[#9EA4B4]">
+              Rekomendasi serupa berdasarkan genre dan tipe komik.
+            </p>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-5">
+            {relatedComics.map((comic) => (
+              <ComicCard key={comic.id} comic={comic} onNavigate={onNavigate} />
+            ))}
+          </div>
+        </section>
+      )}
     </main>
   );
 }

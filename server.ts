@@ -1,22 +1,25 @@
 import 'dotenv/config';
 import path from 'node:path';
 import express from 'express';
-import { count, eq, sql } from 'drizzle-orm';
+import { and, count, eq, sql } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
-import { db, isDatabaseConfigured } from './src/db/index.ts';
+import { db, isDatabaseConfigured, verifyDatabaseConnection } from './src/db/index.ts';
 import { users } from './src/db/schema.ts';
 import { createMockApiRouter } from './src/server/mockApi.ts';
 import authRoutes from './src/server/routes/auth.ts';
 import comicRoutes from './src/server/routes/comics.ts';
 import bookmarkRoutes from './src/server/routes/bookmarks.ts';
 import adminRoutes from './src/server/routes/admin.ts';
+import userFeaturesRoutes from './src/server/routes/userFeatures.ts';
 import { renderDemoComicPageSvg, renderDemoCoverSvg } from './src/server/demoPages.ts';
 import { handleMangaDexCoverProxy } from './src/server/coverProxy.ts';
 import { getSessionSecretStatus } from './src/utils/crypto.ts';
+import { resolveDataMode } from './src/utils/dbGuard.ts';
 import { getStorageConfigSummary, imageStorage } from './src/utils/storage.ts';
 
 const PORT = Number(process.env['PORT'] || 3000);
-const IS_PROD = process.env['NODE_ENV'] === 'production';
+const dataMode = resolveDataMode(process.env);
+const IS_PROD = dataMode.appEnv === 'production';
 
 async function startServer() {
   const app = express();
@@ -130,15 +133,124 @@ async function startServer() {
     res.send(renderDemoComicPageSvg(slug, chapter, page));
   });
 
+  // SEO: robots.txt (disallows private user and admin paths) & dynamic sitemap.xml
+  app.get('/robots.txt', (req, res) => {
+    const baseUrl = (process.env['APP_URL'] || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.send(
+      [
+        'User-agent: *',
+        'Allow: /',
+        'Disallow: /admin',
+        'Disallow: /library',
+        'Disallow: /profile',
+        'Disallow: /auth',
+        'Disallow: /api/',
+        `Sitemap: ${baseUrl}/sitemap.xml`,
+      ].join('\n'),
+    );
+  });
+
+  app.get('/sitemap.xml', async (req, res) => {
+    const baseUrl = (process.env['APP_URL'] || `${req.protocol}://${req.get('host')}`).replace(/\/$/, '');
+    const escapeXml = (s: string) =>
+      s
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&apos;');
+
+    const entries: Array<{ loc: string; lastmod?: string }> = [
+      { loc: `${baseUrl}/` },
+      { loc: `${baseUrl}/explore` },
+    ];
+    let sourceHeader = 'core-only-no-db';
+
+    if (isDatabaseConfigured) {
+      try {
+        const { mangas: mangasTable } = await import('./src/db/schema.ts');
+        const rows = await db
+          .select({ slug: mangasTable.slug, updatedAt: mangasTable.updatedAt })
+          .from(mangasTable)
+          .where(and(eq(mangasTable.isPublished, true), eq(mangasTable.importStatus, 'APPROVED')));
+        const seen = new Set<string>();
+        for (const r of rows) {
+          if (!r.slug || seen.has(r.slug)) continue;
+          seen.add(r.slug);
+          entries.push({
+            loc: `${baseUrl}/comic/${encodeURIComponent(r.slug)}`,
+            lastmod:
+              r.updatedAt instanceof Date && !Number.isNaN(r.updatedAt.getTime())
+                ? r.updatedAt.toISOString().split('T')[0]
+                : undefined,
+          });
+        }
+        sourceHeader = 'postgresql';
+      } catch (err) {
+        console.error('Dynamic sitemap query failed:', (err as Error)?.message);
+        sourceHeader = 'db-error-core-only';
+      }
+    }
+
+    const xml =
+      '<?xml version="1.0" encoding="UTF-8"?>\n' +
+      '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n' +
+      entries
+        .map((e) =>
+          e.lastmod
+            ? `  <url><loc>${escapeXml(e.loc)}</loc><lastmod>${e.lastmod}</lastmod></url>`
+            : `  <url><loc>${escapeXml(e.loc)}</loc></url>`,
+        )
+        .join('\n') +
+      '\n</urlset>';
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.setHeader('X-Sitemap-Source', sourceHeader);
+    res.send(xml);
+  });
+
   // Strict, SSRF-safe, cached proxy for MangaDex covers (uploads.mangadex.org blocks browser UAs with 403)
   app.get('/api/images/mangadex-cover/:mangaId/:fileName', handleMangaDexCoverProxy);
 
-  if (!isDatabaseConfigured) {
-    console.warn(
-      '[MangaToon] WARNING: SQL_HOST/SQL_DB_NAME/SQL_USER not set — running with in-memory demo store. Provision Cloud SQL for persistent storage.',
+  if (dataMode.strictDatabaseRequired && !dataMode.databaseConfigured) {
+    throw new Error(
+      `[MangaToon] FATAL (${dataMode.appEnv}): Real PostgreSQL credentials (SQL_HOST, SQL_DB_NAME, SQL_USER) are required. Silent fallback to mockApi is disabled.`,
     );
-    app.use('/api', createMockApiRouter(IS_PROD));
+  }
+
+  if (!dataMode.databaseConfigured) {
+    if (!dataMode.allowMockFallback) {
+      throw new Error(
+        '[MangaToon] FATAL: Database is not configured and mock API fallback is disabled (ALLOW_MOCK_API=false).',
+      );
+    }
+    console.warn(
+      `[MangaToon] WARNING (${dataMode.appEnv}): SQL_HOST/SQL_DB_NAME/SQL_USER not set — running with isolated development mock API store.`,
+    );
+    app.use('/api', (_req, res, next) => {
+      res.setHeader('X-MangaToon-Data-Mode', 'mock-dev');
+      next();
+    });
+    app.use('/api', createMockApiRouter(false));
   } else {
+    try {
+      await verifyDatabaseConnection();
+      console.log(`[MangaToon] Connected to PostgreSQL (${dataMode.appEnv}) — SELECT 1 succeeded.`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Unknown connection failure';
+      if (dataMode.strictDatabaseRequired) {
+        throw new Error(
+          `[MangaToon] FATAL (${dataMode.appEnv}): PostgreSQL connectivity check failed (SELECT 1): ${msg}`,
+        );
+      }
+      console.error(`[MangaToon] ERROR: PostgreSQL connectivity check failed: ${msg}`);
+    }
+
+    app.use('/api', (_req, res, next) => {
+      res.setHeader('X-MangaToon-Data-Mode', 'postgresql');
+      next();
+    });
+
     // Safe readiness/health check (never exposes secrets, bucket names, or credentials)
     app.get('/api/health', async (_req, res) => {
       try {
@@ -175,6 +287,7 @@ async function startServer() {
     app.use('/api/auth', authRoutes);
     app.use('/api/bookmarks', bookmarkRoutes);
     app.use('/api/admin', adminRoutes);
+    app.use('/api', userFeaturesRoutes);
     app.use('/api', comicRoutes);
   }
 

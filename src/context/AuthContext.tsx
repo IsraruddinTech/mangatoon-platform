@@ -20,6 +20,7 @@ interface AuthContextValue {
   loginWithGoogle: () => Promise<AuthUser>;
   logout: () => Promise<void>;
   refreshAuthStatus: () => Promise<void>;
+  refreshUser: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -39,6 +40,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setRequiresPasscode(status.requiresPasscode);
     } catch {
       // Ignore transient status fetch failure
+    }
+  }, []);
+
+  const refreshUser = useCallback(async () => {
+    try {
+      const res = await apiRequest<{ user: AuthUser | null }>('/api/auth/session');
+      if (res.user) {
+        setUser(res.user);
+      }
+    } catch {
+      // Ignore transient session fetch failure
     }
   }, []);
 
@@ -160,6 +172,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         loginWithGoogle,
         logout,
         refreshAuthStatus,
+        refreshUser,
       }}
     >
       {children}

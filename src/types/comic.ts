@@ -4,6 +4,7 @@ export interface AuthUser {
   name: string;
   email: string;
   role: 'USER' | 'ADMIN';
+  avatarUrl?: string | null;
   isActive: boolean;
   createdAt: string;
 }
@@ -75,6 +76,7 @@ export interface Comic {
   genres: Genre[];
   latestChapter?: ChapterSummary | null;
   chapterCount?: number;
+  recommendationReason?: string;
 }
 
 export interface ChapterPage {
@@ -92,13 +94,113 @@ export interface BookmarkItem {
   manga: Comic;
 }
 
+export interface ReadingProgressItem {
+  id: number;
+  mangaId: number;
+  chapterId: number;
+  pageNumber: number;
+  scrollPercent: number;
+  lastReadAt: string;
+  manga: Comic;
+  chapter: ChapterSummary;
+}
+
+export interface ReadingHistoryItem {
+  id: number;
+  mangaId: number;
+  chapterId: number;
+  pageNumber: number;
+  lastReadAt: string;
+  manga: Comic;
+  chapter: ChapterSummary;
+}
+
+export interface RatingDistribution {
+  1: number;
+  2: number;
+  3: number;
+  4: number;
+  5: number;
+}
+
+export interface CommunityRatingSummary {
+  average: number | null;
+  count: number;
+  distribution: RatingDistribution;
+  userScore: number | null;
+}
+
+export interface ComicReviewItem {
+  id: number;
+  userId: number;
+  userName: string;
+  userAvatarUrl?: string | null;
+  mangaId: number;
+  mangaTitle?: string;
+  mangaSlug?: string;
+  rating: number | null;
+  content: string;
+  isHidden: boolean;
+  moderationNote?: string | null;
+  likesCount: number;
+  likedByMe?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AppNotification {
+  id: number;
+  type: 'SYSTEM' | 'CHAPTER_UPDATE' | 'BOOKMARK_UPDATE' | 'REVIEW_MODERATION';
+  title: string;
+  message: string;
+  linkUrl: string | null;
+  isRead: boolean;
+  createdAt: string;
+}
+
+export interface UserReadingStats {
+  totalBookmarks: number;
+  totalChaptersRead: number;
+  totalComicsRead: number;
+  topGenres: Array<{ id: number; name: string; slug: string; count: number }>;
+  recentActivityCount: number;
+}
+
 export interface AdminOverviewStats {
   totalMangas: number;
+  totalManga?: number;
+  totalManhwa?: number;
+  totalManhua?: number;
   totalUsers: number;
   totalGenres: number;
   totalChapters: number;
   totalPages: number;
   totalBookmarks: number;
+  totalReviews?: number;
+}
+
+export interface AdminQualityItem {
+  id: number;
+  title: string;
+  slug: string;
+  type: string;
+  isPublished: boolean;
+  importStatus: string;
+  sourceProvider: string | null;
+  issues: string[];
+  coverUrl: string | null;
+  chapterCount: number;
+}
+
+export interface ContentImportLog {
+  id: number;
+  actorName: string;
+  sourceProvider: string;
+  externalId: string | null;
+  title: string | null;
+  status: string;
+  message: string | null;
+  createdAt: string;
 }
 
 export interface ActivityLog {

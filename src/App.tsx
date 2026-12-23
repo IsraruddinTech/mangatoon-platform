@@ -8,6 +8,7 @@ import { ExplorePage } from './pages/ExplorePage';
 import { ComicDetailPage } from './pages/ComicDetailPage';
 import { ReaderPage } from './pages/ReaderPage';
 import { LibraryPage } from './pages/LibraryPage';
+import { ProfilePage } from './pages/ProfilePage';
 import { AuthPage } from './pages/AuthPage';
 import { AdminDashboard } from './pages/AdminDashboard';
 
@@ -68,11 +69,13 @@ function AppShell() {
           <ComicDetailPage slug={decodeURIComponent(comicMatch[1])} onNavigate={navigate} />
         )}
         {pathname === '/library' && <LibraryPage onNavigate={navigate} />}
+        {pathname === '/profile' && <ProfilePage onNavigate={navigate} />}
         {pathname === '/auth' && <AuthPage onNavigate={navigate} />}
         {pathname !== '/' &&
           pathname !== '/explore' &&
           !comicMatch &&
           pathname !== '/library' &&
+          pathname !== '/profile' &&
           pathname !== '/auth' && <HomePage onNavigate={navigate} />}
       </div>
       <Footer onNavigate={navigate} />

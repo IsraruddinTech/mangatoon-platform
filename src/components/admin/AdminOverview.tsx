@@ -54,7 +54,7 @@ export function AdminOverview() {
     );
   }
 
-  const statCards = [
+      const statCards = [
     { label: 'Total Komik', value: data.stats.totalMangas },
     { label: 'Total Pengguna', value: data.stats.totalUsers },
     { label: 'Total Genre', value: data.stats.totalGenres },
@@ -63,13 +63,19 @@ export function AdminOverview() {
     { label: 'Total Bookmark', value: data.stats.totalBookmarks },
   ];
 
+  const breakdownCards = [
+    { label: 'Manga (Jepang)', value: data.stats.totalManga ?? 0 },
+    { label: 'Manhwa (Korea)', value: data.stats.totalManhwa ?? 0 },
+    { label: 'Manhua (China)', value: data.stats.totalManhua ?? 0 },
+    { label: 'Total Review', value: data.stats.totalReviews ?? 0 },
+  ];
+
   return (
     <div className="space-y-8">
       <div>
         <h1 className="font-display text-2xl font-bold text-white">Dashboard Overview</h1>
         <p className="mt-1 text-sm text-[#9EA4B4]">
-          Ringkasan data konten, pengguna, dan aktivitas pengelolaan secara real-time dari
-          database PostgreSQL.
+          Ringkasan data konten, pengguna, dan aktivitas pengelolaan secara real-time.
         </p>
       </div>
 
@@ -82,6 +88,19 @@ export function AdminOverview() {
           >
             <p className="text-xs font-medium text-[#9EA4B4]">{item.label}</p>
             <p className="font-mono-num text-2xl font-semibold text-white">{item.value}</p>
+          </div>
+        ))}
+      </section>
+
+      {/* Content Type & Community Breakdown */}
+      <section aria-label="Rincian kategori konten" className="grid grid-cols-2 md:grid-cols-4 gap-4">
+        {breakdownCards.map((item) => (
+          <div
+            key={item.label}
+            className="rounded-lg border border-white/[0.06] bg-[#101219] p-4 flex items-center justify-between gap-2"
+          >
+            <p className="text-xs font-medium text-[#9EA4B4]">{item.label}</p>
+            <p className="font-mono-num text-lg font-semibold text-white">{item.value}</p>
           </div>
         ))}
       </section>

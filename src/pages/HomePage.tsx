@@ -1,9 +1,10 @@
-import { useEffect, useState } from 'react';
-import { ArrowRight, BookOpen, Eye, Star } from 'lucide-react';
+import { useCallback, useEffect, useState } from 'react';
+import { ArrowRight, BookOpen, Clock, Eye, Star } from 'lucide-react';
 import { ComicCard } from '../components/ComicCard';
 import { CoverImage } from '../components/CoverImage';
+import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
-import type { Comic, Genre } from '../types/comic';
+import type { Comic, Genre, ReadingHistoryItem, ReadingProgressItem } from '../types/comic';
 import { resolveOriginalCoverUrl } from '../utils/coverUrl';
 import { formatCompactNumber } from '../utils/validation';
 
@@ -12,7 +13,11 @@ interface HomeData {
   trending: Comic[];
   popular: Comic[];
   latestUpdates: Comic[];
+  recentlyAdded?: Comic[];
   recommended: Comic[];
+  continueReading?: ReadingProgressItem[];
+  recentlyRead?: ReadingHistoryItem[];
+  personalized?: Comic[];
   genres: Genre[];
 }
 
@@ -21,11 +26,12 @@ interface HomePageProps {
 }
 
 export function HomePage({ onNavigate }: HomePageProps) {
+  const { user } = useAuth();
   const [data, setData] = useState<HomeData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const loadHome = async () => {
+  const loadHome = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
@@ -36,11 +42,11 @@ export function HomePage({ onNavigate }: HomePageProps) {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadHome();
-  }, []);
+  }, [loadHome, user?.id]);
 
   if (loading) {
     return (
@@ -78,6 +84,10 @@ export function HomePage({ onNavigate }: HomePageProps) {
   }
 
   const hero = data.featured;
+  const continueReading = data.continueReading ?? [];
+  const recentlyRead = data.recentlyRead ?? [];
+  const personalized = data.personalized ?? [];
+  const recentlyAdded = data.recentlyAdded ?? [];
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8 space-y-16">
@@ -181,6 +191,129 @@ export function HomePage({ onNavigate }: HomePageProps) {
         </section>
       )}
 
+      {/* CONTINUE READING (AUTH-AWARE) */}
+      {user && continueReading.length > 0 && (
+        <section aria-labelledby="heading-continue" className="space-y-5">
+          <div className="flex items-end justify-between gap-4 border-b border-white/[0.08] pb-3.5">
+            <div>
+              <h2 id="heading-continue" className="font-display text-2xl font-bold text-white">
+                Lanjutkan Membaca
+              </h2>
+              <p className="mt-1 text-sm text-[#9EA4B4]">
+                Lanjutkan langsung dari posisi terakhir yang tersimpan di akun Anda.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/library?tab=continue')}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-[#E11D48] hover:text-rose-400 transition-colors whitespace-nowrap shrink-0"
+            >
+              Lihat di Library
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            {continueReading.map((item) => (
+              <article
+                key={item.id}
+                className="flex gap-3.5 rounded-xl border border-white/[0.08] bg-[#13151C] p-3.5 hover:border-[#E11D48]/50 transition-colors"
+              >
+                <a
+                  href={`/comic/${item.manga.slug}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onNavigate(`/comic/${item.manga.slug}`);
+                  }}
+                  className="w-16 shrink-0 overflow-hidden rounded-lg bg-[#0E1017] aspect-[2/3]"
+                >
+                  <CoverImage
+                    src={item.manga.coverUrl}
+                    alt={`Sampul ${item.manga.title}`}
+                    title={item.manga.title}
+                    loading="lazy"
+                    decoding="async"
+                    showFallbackTitle={false}
+                    iconClassName="h-5 w-5 text-zinc-500"
+                    className="h-full w-full object-contain object-center"
+                  />
+                </a>
+                <div className="flex flex-1 flex-col justify-between min-w-0">
+                  <div>
+                    <a
+                      href={`/comic/${item.manga.slug}`}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onNavigate(`/comic/${item.manga.slug}`);
+                      }}
+                      className="block font-display text-sm font-bold text-white hover:text-[#E11D48] truncate"
+                    >
+                      {item.manga.title}
+                    </a>
+                    <p className="mt-0.5 text-xs text-zinc-400 font-mono-num truncate">
+                      Ch. {item.chapter.chapterNumber} · Hal. {item.pageNumber}
+                    </p>
+                  </div>
+                  <div className="space-y-2 mt-2">
+                    <div className="h-1.5 w-full rounded-full bg-white/[0.08] overflow-hidden">
+                      <div
+                        className="h-full bg-[#E11D48] rounded-full"
+                        style={{ width: `${Math.min(100, Math.max(4, item.scrollPercent))}%` }}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onNavigate(`/read/${item.manga.slug}/${item.chapterId}?resume=1`)
+                      }
+                      className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#E11D48] hover:text-rose-400"
+                    >
+                      <BookOpen className="h-3.5 w-3.5" aria-hidden="true" />
+                      Lanjutkan ({Math.round(item.scrollPercent)}%)
+                    </button>
+                  </div>
+                </div>
+              </article>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* PERSONALIZED RECOMMENDATIONS (AUTH-AWARE) */}
+      {user && personalized.length > 0 && (
+        <section aria-labelledby="heading-personalized" className="space-y-6">
+          <div className="flex items-end justify-between gap-4 border-b border-white/[0.08] pb-3.5">
+            <div>
+              <h2 id="heading-personalized" className="font-display text-2xl font-bold text-white">
+                Rekomendasi Untuk Anda
+              </h2>
+              <p className="mt-1 text-sm text-[#9EA4B4]">
+                Dipilih berdasarkan genre favorit, bookmark, dan riwayat bacaan Anda.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/library?tab=genres')}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-[#E11D48] hover:text-rose-400 transition-colors whitespace-nowrap shrink-0"
+            >
+              Atur Genre
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-5">
+            {personalized.map((comic) => (
+              <div key={comic.id} className="space-y-1.5">
+                <ComicCard comic={comic} onNavigate={onNavigate} />
+                {comic.recommendationReason && (
+                  <p className="text-[11px] text-zinc-400 line-clamp-1">
+                    {comic.recommendationReason}
+                  </p>
+                )}
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
       {/* TRENDING COMICS */}
       <section aria-labelledby="heading-trending" className="space-y-6">
         <div className="flex items-end justify-between gap-4 border-b border-white/[0.08] pb-3.5">
@@ -210,6 +343,38 @@ export function HomePage({ onNavigate }: HomePageProps) {
           ))}
         </div>
       </section>
+
+      {/* RECENTLY ADDED */}
+      {recentlyAdded.length > 0 && (
+        <section aria-labelledby="heading-recently-added" className="space-y-6">
+          <div className="flex items-end justify-between gap-4 border-b border-white/[0.08] pb-3.5">
+            <div>
+              <h2 id="heading-recently-added" className="font-display text-2xl font-bold text-white">
+                Baru Ditambahkan
+              </h2>
+              <p className="mt-1 text-sm text-[#9EA4B4]">
+                Judul terbaru yang baru masuk ke katalog MangaToon.
+              </p>
+            </div>
+            <a
+              href="/explore?sort=latest"
+              onClick={(e) => {
+                e.preventDefault();
+                onNavigate('/explore?sort=latest');
+              }}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-[#E11D48] hover:text-rose-400 transition-colors whitespace-nowrap shrink-0"
+            >
+              Lihat katalog
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </a>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-5">
+            {recentlyAdded.map((comic) => (
+              <ComicCard key={comic.id} comic={comic} onNavigate={onNavigate} />
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* LATEST UPDATES */}
       <section aria-labelledby="heading-latest" className="space-y-6">
@@ -245,6 +410,60 @@ export function HomePage({ onNavigate }: HomePageProps) {
           ))}
         </div>
       </section>
+
+      {/* RECENTLY READ (AUTH-AWARE) */}
+      {user && recentlyRead.length > 0 && (
+        <section aria-labelledby="heading-recently-read" className="space-y-5">
+          <div className="flex items-end justify-between gap-4 border-b border-white/[0.08] pb-3.5">
+            <div>
+              <h2 id="heading-recently-read" className="font-display text-2xl font-bold text-white">
+                Terakhir Dibaca
+              </h2>
+              <p className="mt-1 text-sm text-[#9EA4B4]">
+                Akses cepat ke riwayat bacaan terbaru Anda.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onNavigate('/library?tab=history')}
+              className="inline-flex items-center gap-1.5 text-sm font-medium text-[#E11D48] hover:text-rose-400 transition-colors whitespace-nowrap shrink-0"
+            >
+              Semua riwayat
+              <ArrowRight className="h-4 w-4" aria-hidden="true" />
+            </button>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5">
+            {recentlyRead.slice(0, 4).map((entry) => (
+              <button
+                key={entry.id}
+                type="button"
+                onClick={() => onNavigate(`/read/${entry.manga.slug}/${entry.chapterId}`)}
+                className="flex items-center gap-3 rounded-xl border border-white/[0.08] bg-[#13151C] p-3 text-left hover:border-white/20 transition-colors"
+              >
+                <div className="h-14 w-10 shrink-0 overflow-hidden rounded bg-[#0E1017]">
+                  <CoverImage
+                    src={entry.manga.coverUrl}
+                    alt={`Sampul ${entry.manga.title}`}
+                    title={entry.manga.title}
+                    loading="lazy"
+                    decoding="async"
+                    showFallbackTitle={false}
+                    iconClassName="h-4 w-4 text-zinc-500"
+                    className="h-full w-full object-contain"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <p className="text-sm font-semibold text-white truncate">{entry.manga.title}</p>
+                  <p className="mt-0.5 flex items-center gap-1.5 text-xs text-zinc-400 font-mono-num">
+                    <Clock className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    Ch. {entry.chapter.chapterNumber}
+                  </p>
+                </div>
+              </button>
+            ))}
+          </div>
+        </section>
+      )}
 
       {/* POPULAR COMICS */}
       <section aria-labelledby="heading-popular" className="space-y-6">
