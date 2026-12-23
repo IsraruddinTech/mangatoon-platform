@@ -54,6 +54,7 @@ export interface Comic {
   publicationYear?: number | null;
   coverUrl: string | null;
   coverSourceUrl?: string | null;
+  coverAttribution?: string | null;
   bannerUrl?: string | null;
   rating: number;
   viewsCount: number;

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { ArrowRight, BookOpen, Eye, Star } from 'lucide-react';
 import { ComicCard } from '../components/ComicCard';
+import { CoverImage } from '../components/CoverImage';
 import { apiRequest } from '../lib/api';
 import type { Comic, Genre } from '../types/comic';
+import { resolveOriginalCoverUrl } from '../utils/coverUrl';
 import { formatCompactNumber } from '../utils/validation';
 
 interface HomeData {
@@ -47,7 +49,7 @@ export function HomePage({ onNavigate }: HomePageProps) {
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-5">
           {Array.from({ length: 6 }).map((_, i) => (
             <div key={i} className="space-y-3">
-              <div className="aspect-[3/4] w-full animate-pulse rounded-lg bg-[#141720]" />
+              <div className="aspect-[2/3] w-full animate-pulse rounded-lg bg-[#141720]" />
               <div className="h-4 w-3/4 animate-pulse rounded bg-[#141720]" />
               <div className="h-3 w-1/2 animate-pulse rounded bg-[#141720]" />
             </div>
@@ -87,18 +89,22 @@ export function HomePage({ onNavigate }: HomePageProps) {
         >
           <div className="relative min-h-[420px] lg:min-h-[460px] flex items-end">
             {(hero.bannerUrl || hero.coverUrl) && (
-              <img
-                src={hero.bannerUrl || hero.coverUrl || ''}
+              <CoverImage
+                src={resolveOriginalCoverUrl(hero.bannerUrl || hero.coverUrl)}
                 alt={`Ilustrasi unggulan ${hero.title}`}
-                referrerPolicy="no-referrer"
+                loading="eager"
+                decoding="async"
+                fetchPriority="high"
+                showFallbackTitle={false}
                 className="absolute inset-0 h-full w-full object-cover object-center"
+                fallbackClassName="absolute inset-0 bg-gradient-to-br from-[#1C1F2B] to-[#0E1016]"
               />
             )}
-            <div className="absolute inset-0 bg-gradient-to-r from-[#0B0C10]/95 via-[#0B0C10]/80 to-[#0B0C10]/35" />
-            <div className="absolute inset-0 bg-gradient-to-t from-[#0B0C10] via-transparent to-[#0B0C10]/30" />
+            <div className="absolute inset-0 bg-gradient-to-r from-[#0B0C10]/95 via-[#0B0C10]/75 to-[#0B0C10]/45 md:via-[#0B0C10]/68 md:to-[#0B0C10]/10" />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#0B0C10]/85 via-[#0B0C10]/20 to-[#0B0C10]/30 md:from-[#0B0C10]/75 md:via-transparent md:to-[#0B0C10]/10" />
 
             <div className="relative z-10 w-full max-w-2xl p-6 sm:p-10 lg:p-12 space-y-5">
-              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-zinc-300">
+              <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-zinc-200">
                 <span className="text-[#E11D48] font-semibold">Komik Pilihan Redaksi</span>
                 <span aria-hidden="true">·</span>
                 <span>{hero.type}</span>
@@ -123,7 +129,7 @@ export function HomePage({ onNavigate }: HomePageProps) {
                 </span>
                 <span aria-hidden="true">·</span>
                 <span className="inline-flex items-center gap-1 font-mono-num">
-                  <Eye className="h-3.5 w-3.5 text-zinc-400" aria-hidden="true" />
+                  <Eye className="h-3.5 w-3.5 text-zinc-300" aria-hidden="true" />
                   {formatCompactNumber(hero.viewsCount)} pembaca
                 </span>
               </div>
@@ -133,12 +139,12 @@ export function HomePage({ onNavigate }: HomePageProps) {
               </h1>
 
               {hero.synopsis && (
-                <p className="text-sm sm:text-base leading-relaxed text-zinc-300 line-clamp-3 max-w-xl">
+                <p className="text-sm sm:text-base leading-relaxed text-zinc-200 line-clamp-3 max-w-xl">
                   {hero.synopsis}
                 </p>
               )}
 
-              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+              <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-300">
                 {hero.author && <span>Karya {hero.author}</span>}
                 {hero.genres.length > 0 && (
                   <>

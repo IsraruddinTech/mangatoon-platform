@@ -80,7 +80,8 @@ export function isSafeImageUrl(url: string): boolean {
   if (
     trimmed.startsWith('/src/assets/') ||
     trimmed.startsWith('/uploads/') ||
-    trimmed.startsWith('/api/demo-pages/')
+    trimmed.startsWith('/api/demo-pages/') ||
+    trimmed.startsWith('/api/images/mangadex-cover/')
   ) {
     return !trimmed.includes('..');
   }

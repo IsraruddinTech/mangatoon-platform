@@ -6,6 +6,85 @@ import {
   slugify,
 } from './validation.ts';
 
+export const CANONICAL_GENRES = [
+  'Action',
+  'Adventure',
+  'Comedy',
+  'Drama',
+  'Fantasy',
+  'Romance',
+  'Slice of Life',
+  'Mystery',
+  'Psychological',
+  'Supernatural',
+  'Sports',
+  'School Life',
+  'Family',
+  'Martial Arts',
+  'Historical',
+  'Horror',
+  'Science Fiction',
+  'Thriller',
+  'Isekai',
+  'Reincarnation',
+] as const;
+
+export type CanonicalGenre = (typeof CANONICAL_GENRES)[number];
+
+const CANONICAL_GENRE_BY_SLUG = new Map<string, CanonicalGenre>(
+  CANONICAL_GENRES.map((name) => [slugify(name), name]),
+);
+
+const APPROVED_THEME_SLUGS = new Set<string>([
+  'supernatural',
+  'school-life',
+  'martial-arts',
+  'reincarnation',
+]);
+
+const GENRE_ALIAS_MAP = new Map<string, CanonicalGenre[]>([
+  ['sci-fi', ['Science Fiction']],
+  ['sci fi', ['Science Fiction']],
+  ['scifi', ['Science Fiction']],
+  ['science-fiction', ['Science Fiction']],
+  ['action-adventure', ['Action', 'Adventure']],
+  ['slice-of-life', ['Slice of Life']],
+  ['school', ['School Life']],
+]);
+
+export function normalizeGenreNames(rawNames: readonly string[]): CanonicalGenre[] {
+  const seen = new Set<string>();
+  const result: CanonicalGenre[] = [];
+
+  for (const raw of rawNames) {
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+
+    const lowerSlug = slugify(trimmed);
+    const aliasMatch =
+      GENRE_ALIAS_MAP.get(trimmed.toLowerCase()) ?? GENRE_ALIAS_MAP.get(lowerSlug);
+    if (aliasMatch) {
+      for (const mapped of aliasMatch) {
+        const key = slugify(mapped);
+        if (!seen.has(key)) {
+          seen.add(key);
+          result.push(mapped);
+        }
+      }
+      continue;
+    }
+
+    const canonical = CANONICAL_GENRE_BY_SLUG.get(lowerSlug);
+    if (canonical && !seen.has(lowerSlug)) {
+      seen.add(lowerSlug);
+      result.push(canonical);
+    }
+  }
+
+  return result;
+}
+
 export interface CuratedTargetComic {
   targetTitle: string;
   expectedType: ComicType;
@@ -13,9 +92,21 @@ export interface CuratedTargetComic {
   mangadexId: string;
   isFeatured?: boolean;
   isRecommended?: boolean;
+  curatedGenres: readonly CanonicalGenre[];
+  officialOverrides?: {
+    title?: string;
+    alternativeTitle?: string;
+    author?: string;
+    artist?: string;
+    coverUrl?: string;
+    coverSourceUrl?: string;
+    officialUrl?: string;
+    attribution?: string;
+    coverAttribution?: string;
+  };
 }
 
-// 18 verified target titles on MangaDex API (6 Manga, 6 Manhwa, 6 Manhua)
+// 18 verified target titles (6 Manga, 6 Manhwa, 6 Manhua) with normalized canonical genres
 export const CURATED_TARGET_CATALOG: readonly CuratedTargetComic[] = [
   // A. MANGA — JAPAN (6)
   {
@@ -25,6 +116,7 @@ export const CURATED_TARGET_CATALOG: readonly CuratedTargetComic[] = [
     mangadexId: 'a1c7c817-4e59-43b7-9365-09675a149a6f',
     isFeatured: true,
     isRecommended: true,
+    curatedGenres: ['Action', 'Adventure', 'Comedy', 'Drama', 'Fantasy', 'Science Fiction'],
   },
   {
     targetTitle: 'Berserk',
@@ -32,6 +124,7 @@ export const CURATED_TARGET_CATALOG: readonly CuratedTargetComic[] = [
     expectedLang: 'ja',
     mangadexId: '801513ba-a712-498c-8f57-cae55b38cc92',
     isRecommended: true,
+    curatedGenres: ['Action', 'Adventure', 'Drama', 'Fantasy', 'Horror', 'Psychological'],
   },
   {
     targetTitle: 'Chainsaw Man',
@@ -39,12 +132,14 @@ export const CURATED_TARGET_CATALOG: readonly CuratedTargetComic[] = [
     expectedLang: 'ja',
     mangadexId: 'a77742b1-befd-49a4-bff5-1ad4e6b0ef7b',
     isRecommended: true,
+    curatedGenres: ['Action', 'Comedy', 'Horror', 'Supernatural'],
   },
   {
     targetTitle: 'Jujutsu Kaisen',
     expectedType: 'Manga',
     expectedLang: 'ja',
     mangadexId: 'c52b2ce3-7f95-469c-96b0-479524fb7a1a',
+    curatedGenres: ['Action', 'Adventure', 'Horror', 'School Life', 'Supernatural'],
   },
   {
     targetTitle: 'SPY x FAMILY',
@@ -52,12 +147,28 @@ export const CURATED_TARGET_CATALOG: readonly CuratedTargetComic[] = [
     expectedLang: 'ja',
     mangadexId: '6b958848-c885-4735-9201-12ee77abcb3c',
     isRecommended: true,
+    // Official VIZ Media genres: Action-Adventure, Comedy, Family, Mystery, School Life
+    curatedGenres: ['Action', 'Adventure', 'Comedy', 'Family', 'Mystery', 'School Life'],
+    officialOverrides: {
+      title: 'SPY x FAMILY',
+      alternativeTitle: 'Spy × Family · スパイファミリー',
+      author: 'Tatsuya Endo',
+      artist: 'Tatsuya Endo',
+      coverUrl: 'https://dw9to29mmj727.cloudfront.net/products/1974715469.jpg',
+      coverSourceUrl: 'https://www.viz.com/manga-books/manga/spy-x-family-volume-1/product/6302',
+      officialUrl: 'https://www.viz.com/spy-x-family',
+      attribution:
+        'Metadata & cover resmi Volume 1 oleh VIZ Media (https://www.viz.com/spy-x-family, ISBN 9781974715466). Referensi chapter via MangaDex API. Hak cipta karya milik Tatsuya Endo / SHUEISHA.',
+      coverAttribution:
+        'Cover resmi SPY x FAMILY Vol. 1 — VIZ Media (ISBN 9781974715466). © Tatsuya Endo / SHUEISHA.',
+    },
   },
   {
     targetTitle: 'Blue Lock',
     expectedType: 'Manga',
     expectedLang: 'ja',
     mangadexId: '4141c5dc-c525-4df5-afd7-cc7d192a832f',
+    curatedGenres: ['Drama', 'Psychological', 'Sports', 'Thriller'],
   },
 
   // B. MANHWA — KOREA (6)
@@ -67,6 +178,7 @@ export const CURATED_TARGET_CATALOG: readonly CuratedTargetComic[] = [
     expectedLang: 'ko',
     mangadexId: '32d76d19-8a05-4db0-9fc2-e0b0648fe9d0',
     isRecommended: true,
+    curatedGenres: ['Action', 'Adventure', 'Drama', 'Fantasy', 'Supernatural'],
   },
   {
     targetTitle: 'Omniscient Reader',
@@ -74,30 +186,35 @@ export const CURATED_TARGET_CATALOG: readonly CuratedTargetComic[] = [
     expectedLang: 'ko',
     mangadexId: '9a414441-bbad-43f1-a3a7-dc262ca790a3',
     isRecommended: true,
+    curatedGenres: ['Action', 'Adventure', 'Fantasy', 'Reincarnation', 'Supernatural'],
   },
   {
     targetTitle: 'Tower of God',
     expectedType: 'Manhwa',
     expectedLang: 'ko',
     mangadexId: 'c0ee660b-f9f2-45c3-8068-5123ff53f84a',
+    curatedGenres: ['Action', 'Adventure', 'Drama', 'Fantasy', 'Mystery', 'Psychological'],
   },
   {
     targetTitle: 'The Greatest Estate Developer',
     expectedType: 'Manhwa',
     expectedLang: 'ko',
     mangadexId: 'd7f56ace-cd30-48b9-8b64-afeca0077fca',
+    curatedGenres: ['Action', 'Adventure', 'Comedy', 'Fantasy', 'Isekai', 'Reincarnation'],
   },
   {
     targetTitle: 'Eleceed',
     expectedType: 'Manhwa',
     expectedLang: 'ko',
     mangadexId: '7e544761-7d3d-4fce-8137-719814d7d138',
+    curatedGenres: ['Action', 'Adventure', 'Comedy', 'Martial Arts', 'Supernatural'],
   },
   {
     targetTitle: 'Lookism',
     expectedType: 'Manhwa',
     expectedLang: 'ko',
     mangadexId: '596191eb-69ee-4401-983e-cc07e277fa17',
+    curatedGenres: ['Action', 'Comedy', 'Drama', 'Martial Arts', 'School Life', 'Supernatural'],
   },
 
   // C. MANHUA — CHINA (6)
@@ -106,36 +223,42 @@ export const CURATED_TARGET_CATALOG: readonly CuratedTargetComic[] = [
     expectedType: 'Manhua',
     expectedLang: 'zh',
     mangadexId: '812f9696-048f-496d-9ed4-84c99345d1fb',
+    curatedGenres: ['Action', 'Adventure', 'Martial Arts', 'Romance'],
   },
   {
     targetTitle: 'Martial Peak',
     expectedType: 'Manhua',
     expectedLang: 'zh',
     mangadexId: 'b1461071-bfbb-43e7-a5b6-a7ba5904649f',
+    curatedGenres: ['Action', 'Adventure', 'Fantasy', 'Martial Arts', 'Supernatural'],
   },
   {
     targetTitle: "Heaven Official's Blessing",
     expectedType: 'Manhua',
     expectedLang: 'zh',
     mangadexId: '322f11ba-7a9d-4a57-83f5-924b8f6319d6',
+    curatedGenres: ['Action', 'Drama', 'Historical', 'Mystery', 'Romance', 'Supernatural'],
   },
   {
     targetTitle: 'Grandmaster of Demonic Cultivation',
     expectedType: 'Manhua',
     expectedLang: 'zh',
     mangadexId: '6e52262f-bcd5-49c4-b93a-f4652d189844',
+    curatedGenres: ['Adventure', 'Fantasy', 'Historical', 'Martial Arts', 'Mystery', 'Supernatural'],
   },
   {
     targetTitle: 'Battle Through the Heavens',
     expectedType: 'Manhua',
     expectedLang: 'zh',
     mangadexId: 'cee2ab81-2ab5-4c91-8715-92848ef5b2d4',
+    curatedGenres: ['Action', 'Adventure', 'Drama', 'Fantasy', 'Martial Arts', 'Romance'],
   },
   {
     targetTitle: 'Soul Land',
     expectedType: 'Manhua',
     expectedLang: 'zh',
     mangadexId: '39d875a6-5df3-4323-a2da-3a0b50af429a',
+    curatedGenres: ['Action', 'Adventure', 'Drama', 'Fantasy', 'Isekai', 'Martial Arts', 'Reincarnation', 'Romance'],
   },
 ];
 
@@ -223,6 +346,7 @@ export interface NormalizedExternalComic {
   publicationYear: number | null;
   coverUrl: string | null;
   coverSourceUrl: string | null;
+  coverAttribution?: string | null;
   sourceProvider: 'mangadex' | 'smithsonian_cc0';
   externalId: string;
   sourceUrl: string;
@@ -408,17 +532,19 @@ export function mapMangaDexPayload(
   const rawDesc = attrs.description?.['en'] ?? Object.values(attrs.description ?? {})[0] ?? null;
   const synopsis = cleanMangaDexDescription(rawDesc);
 
-  const genreNames = Array.from(
-    new Set(
-      (attrs.tags ?? [])
-        .filter((t) => {
-          const group = t.attributes?.group;
-          return group === 'genre' || group === 'theme';
-        })
-        .map((t) => t.attributes?.name?.['en']?.trim())
-        .filter((n): n is string => Boolean(n && n.length >= 2 && n.length <= 40)),
-    ),
-  ).slice(0, 6);
+  const rawGenreTags = (attrs.tags ?? [])
+    .filter((t) => {
+      const group = t.attributes?.group;
+      const name = t.attributes?.name?.['en']?.trim() ?? '';
+      if (!name) return false;
+      if (group === 'genre') return true;
+      if (group === 'theme') return APPROVED_THEME_SLUGS.has(slugify(name));
+      return false;
+    })
+    .map((t) => t.attributes?.name?.['en']?.trim() ?? '')
+    .filter(Boolean);
+
+  const genreNames = normalizeGenreNames(rawGenreTags);
 
   const publicationYear =
     typeof attrs.year === 'number' && Number.isInteger(attrs.year) && attrs.year >= 1800
@@ -428,7 +554,7 @@ export function mapMangaDexPayload(
   const sourceUrl = `https://mangadex.org/title/${payload.id}`;
   const officialUrl = extractMangaDexOfficialUrl(attrs.links);
 
-  return {
+  const base: NormalizedExternalComic = {
     title,
     slug: slugify(title),
     alternativeTitle,
@@ -441,6 +567,7 @@ export function mapMangaDexPayload(
     publicationYear,
     coverUrl: coverInfo?.coverUrl ?? null,
     coverSourceUrl: coverInfo?.coverSourceUrl ?? null,
+    coverAttribution: coverInfo ? 'Cover via MangaDex API (https://mangadex.org).' : null,
     sourceProvider: 'mangadex',
     externalId: payload.id,
     sourceUrl,
@@ -448,6 +575,38 @@ export function mapMangaDexPayload(
     attribution: MANGADEX_ATTRIBUTION,
     importStatus: coverInfo ? 'APPROVED' : 'NEEDS_REVIEW',
     genreNames,
+  };
+
+  return applyCuratedOverrides(base);
+}
+
+export function applyCuratedOverrides(
+  comic: NormalizedExternalComic,
+): NormalizedExternalComic {
+  const curated = CURATED_TARGET_CATALOG.find(
+    (entry) => entry.mangadexId.toLowerCase() === comic.externalId.toLowerCase(),
+  );
+  if (!curated) return comic;
+
+  const overrides = curated.officialOverrides;
+  const nextTitle = overrides?.title ?? comic.title;
+  const nextCoverUrl = overrides?.coverUrl ?? comic.coverUrl;
+  const nextCoverSourceUrl = overrides?.coverSourceUrl ?? comic.coverSourceUrl;
+
+  return {
+    ...comic,
+    title: nextTitle,
+    slug: slugify(nextTitle),
+    alternativeTitle: overrides?.alternativeTitle ?? comic.alternativeTitle,
+    author: overrides?.author ?? comic.author,
+    artist: overrides?.artist ?? comic.artist,
+    coverUrl: nextCoverUrl,
+    coverSourceUrl: nextCoverSourceUrl,
+    coverAttribution: overrides?.coverAttribution ?? comic.coverAttribution,
+    officialUrl: overrides?.officialUrl ?? comic.officialUrl,
+    attribution: overrides?.attribution ?? comic.attribution,
+    importStatus: nextCoverUrl ? 'APPROVED' : 'NEEDS_REVIEW',
+    genreNames: normalizeGenreNames(curated.curatedGenres),
   };
 }
 

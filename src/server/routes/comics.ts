@@ -89,12 +89,26 @@ export async function hydrateMangas<T extends { id: number }>(mangaRows: T[]) {
     }
   }
 
-  return mangaRows.map((m) => ({
-    ...m,
-    genres: genresByManga.get(m.id) ?? [],
-    latestChapter: latestChapterByManga.get(m.id) ?? null,
-    chapterCount: chapterCountByManga.get(m.id) ?? 0,
-  }));
+  return mangaRows.map((m) => {
+    const coverSource = (m as { coverSourceUrl?: string | null }).coverSourceUrl ?? '';
+    const provider = (m as { sourceProvider?: string | null }).sourceProvider ?? '';
+    let coverAttribution: string | null = null;
+    if (coverSource.includes('viz.com')) {
+      coverAttribution =
+        'Cover resmi Volume 1 oleh VIZ Media (https://www.viz.com/spy-x-family, ISBN 9781974715466).';
+    } else if (provider === 'smithsonian_cc0') {
+      coverAttribution = 'Smithsonian Libraries & Archives (CC0 1.0 Public Domain).';
+    } else if (provider === 'mangadex') {
+      coverAttribution = 'Cover via MangaDex API (https://mangadex.org).';
+    }
+    return {
+      ...m,
+      coverAttribution,
+      genres: genresByManga.get(m.id) ?? [],
+      latestChapter: latestChapterByManga.get(m.id) ?? null,
+      chapterCount: chapterCountByManga.get(m.id) ?? 0,
+    };
+  });
 }
 
 router.get('/home', async (_req, res) => {

@@ -260,7 +260,7 @@ export function ExplorePage({ queryString, onNavigate }: ExplorePageProps) {
         <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-5">
           {Array.from({ length: 6 }).map((_, i) => (
             <div key={i} className="space-y-3">
-              <div className="aspect-[3/4] animate-pulse rounded-lg bg-[#141720]" />
+              <div className="aspect-[2/3] animate-pulse rounded-lg bg-[#141720]" />
               <div className="h-4 w-3/4 animate-pulse rounded bg-[#141720]" />
               <div className="h-3 w-1/2 animate-pulse rounded bg-[#141720]" />
             </div>

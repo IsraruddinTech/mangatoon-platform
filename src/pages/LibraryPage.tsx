@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Bookmark, BookOpen, Lock, Trash2 } from 'lucide-react';
+import { CoverImage } from '../components/CoverImage';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { apiRequest } from '../lib/api';
@@ -146,14 +147,17 @@ export function LibraryPage({ onNavigate }: LibraryPageProps) {
                   e.preventDefault();
                   onNavigate(`/comic/${manga.slug}`);
                 }}
-                className="w-24 shrink-0 overflow-hidden rounded-lg bg-[#1A1E2B] aspect-[3/4]"
+                className="relative w-24 shrink-0 overflow-hidden rounded-lg bg-[#0E1017] border border-white/[0.06] aspect-[2/3]"
               >
-                <img
+                <CoverImage
                   src={manga.coverUrl}
                   alt={`Sampul ${manga.title}`}
+                  title={manga.title}
                   loading="lazy"
-                  referrerPolicy="no-referrer"
-                  className="h-full w-full object-cover"
+                  decoding="async"
+                  showFallbackTitle={false}
+                  iconClassName="h-6 w-6 text-zinc-500"
+                  className="h-full w-full object-contain object-center"
                 />
               </a>
 

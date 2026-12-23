@@ -12,6 +12,7 @@ import {
   ShieldCheck,
   Star,
 } from 'lucide-react';
+import { CoverImage } from '../components/CoverImage';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
 import { apiRequest } from '../lib/api';
@@ -53,12 +54,10 @@ export function ComicDetailPage({ slug, onNavigate }: ComicDetailPageProps) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [bookmarkBusy, setBookmarkBusy] = useState(false);
-  const [coverError, setCoverError] = useState(false);
 
   const loadDetail = useCallback(async () => {
     setLoading(true);
     setError(null);
-    setCoverError(false);
     try {
       const res = await apiRequest<DetailResponse>(`/api/mangas/${encodeURIComponent(slug)}`);
       setDetail(res);
@@ -104,7 +103,7 @@ export function ComicDetailPage({ slug, onNavigate }: ComicDetailPageProps) {
       <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 lg:px-8">
         <div className="grid grid-cols-1 md:grid-cols-12 gap-8">
           <div className="md:col-span-4 lg:col-span-3">
-            <div className="aspect-[3/4] w-full animate-pulse rounded-xl bg-[#141720]" />
+            <div className="aspect-[2/3] w-full animate-pulse rounded-xl bg-[#141720]" />
           </div>
           <div className="md:col-span-8 lg:col-span-9 space-y-4">
             <div className="h-9 w-2/3 animate-pulse rounded bg-[#141720]" />
@@ -160,25 +159,28 @@ export function ComicDetailPage({ slug, onNavigate }: ComicDetailPageProps) {
       <section className="grid grid-cols-1 md:grid-cols-12 gap-8 lg:gap-10 items-start">
         {/* Left: Cover */}
         <div className="md:col-span-4 lg:col-span-3 md:sticky md:top-24 space-y-3">
-          <div className="aspect-[3/4] overflow-hidden rounded-xl border border-white/[0.1] bg-[#13151C]">
-            {!coverError && manga.coverUrl ? (
-              <img
-                src={manga.coverUrl}
-                alt={`Sampul komik ${manga.title}`}
-                referrerPolicy="no-referrer"
-                onError={() => setCoverError(true)}
-                className="h-full w-full object-cover"
-              />
-            ) : (
-              <div className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center bg-[#151822]">
-                <BookOpen className="h-10 w-10 text-zinc-500" />
-                <span className="text-sm font-medium text-zinc-300">{manga.title}</span>
-              </div>
-            )}
+          <div className="relative aspect-[2/3] overflow-hidden rounded-xl border border-white/[0.1] bg-[#0E1017]">
+            <CoverImage
+              src={manga.coverUrl}
+              alt={`Sampul komik ${manga.title}`}
+              title={manga.title}
+              loading="eager"
+              decoding="async"
+              fetchPriority="high"
+              iconClassName="h-10 w-10 text-zinc-500"
+              fallbackClassName="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center bg-[#151822]"
+              className="h-full w-full object-contain object-center"
+            />
           </div>
-          {manga.sourceProvider && (
+          {(manga.coverAttribution || manga.sourceProvider) && (
             <p className="text-[11px] text-zinc-500 leading-relaxed">
-              Sumber cover: {formatProviderLabel(manga.sourceProvider)}
+              {manga.coverAttribution
+                ? manga.coverAttribution
+                : `Sumber cover: ${
+                    manga.coverSourceUrl?.includes('viz.com')
+                      ? 'VIZ Media (Official Vol. 1)'
+                      : formatProviderLabel(manga.sourceProvider)
+                  }`}
             </p>
           )}
         </div>

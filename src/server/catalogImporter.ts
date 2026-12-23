@@ -62,18 +62,53 @@ async function fetchJsonWithTimeout<T>(url: string, timeoutMs = 15000): Promise<
   }
 }
 
+export async function fetchMangaDexCoverFileName(coverId: string): Promise<string | null> {
+  if (!isValidMangaDexId(coverId)) return null;
+  try {
+    const url = `${MANGADEX_API_BASE}/cover/${coverId}`;
+    const body = await fetchJsonWithTimeout<{
+      data?: { id?: string; attributes?: { fileName?: string } };
+    }>(url);
+    const fileName = body.data?.attributes?.fileName;
+    return typeof fileName === 'string' && fileName.trim() ? fileName.trim() : null;
+  } catch (err) {
+    console.warn(`Failed to fetch MangaDex cover ${coverId}:`, err);
+    return null;
+  }
+}
+
+async function resolveMissingCoverArt(manga: MangaDexApiManga): Promise<MangaDexApiManga> {
+  const rels = manga.relationships ?? [];
+  const coverRel = rels.find((r) => r.type === 'cover_art');
+  if (!coverRel || coverRel.attributes?.fileName || !isValidMangaDexId(coverRel.id)) {
+    return manga;
+  }
+  const fileName = await fetchMangaDexCoverFileName(coverRel.id);
+  if (!fileName) return manga;
+  return {
+    ...manga,
+    relationships: rels.map((r) =>
+      r.id === coverRel.id && r.type === 'cover_art'
+        ? { ...r, attributes: { ...r.attributes, fileName } }
+        : r,
+    ),
+  };
+}
+
 export async function fetchMangaDexById(mangaId: string): Promise<MangaDexApiManga | null> {
   if (!isValidMangaDexId(mangaId)) return null;
   const url = `${MANGADEX_API_BASE}/manga/${mangaId}?includes[]=author&includes[]=artist&includes[]=cover_art`;
   const body = await fetchJsonWithTimeout<{ data?: MangaDexApiManga }>(url);
-  return body.data ?? null;
+  if (!body.data) return null;
+  return resolveMissingCoverArt(body.data);
 }
 
 export async function searchMangaDex(query: string, limit = 8) {
   const safeLimit = Math.min(15, Math.max(1, limit));
   const url = `${MANGADEX_API_BASE}/manga?title=${encodeURIComponent(query)}&limit=${safeLimit}&includes[]=author&includes[]=artist&includes[]=cover_art&order[followedCount]=desc&contentRating[]=safe&contentRating[]=suggestive`;
   const body = await fetchJsonWithTimeout<{ data?: MangaDexApiManga[] }>(url);
-  return (body.data ?? []).map((item) => mapMangaDexPayload(item));
+  const enriched = await Promise.all((body.data ?? []).map((item) => resolveMissingCoverArt(item)));
+  return enriched.map((item) => mapMangaDexPayload(item));
 }
 
 export async function fetchMangaDexStats(
@@ -304,13 +339,17 @@ export async function upsertMangaDexComic(params: {
         throw new Error('Gagal menyimpan entri komik ke database.');
       }
 
-      // Sync genre relations idempotently (do not destroy manually added links on update)
+      // Sync genre relations cleanly & idempotently inside the transaction
+      // (removes invalid/non-canonical tags such as Animals without affecting comics/chapters/bookmarks)
       const genreIds = await ensureGenresByNames(tx, mapped.genreNames);
-      for (const genreId of genreIds) {
-        await tx
-          .insert(mangaGenres)
-          .values({ mangaId: mangaRecord.id, genreId })
-          .onConflictDoNothing();
+      if (genreIds.length > 0) {
+        await tx.delete(mangaGenres).where(eq(mangaGenres.mangaId, mangaRecord.id));
+        for (const genreId of genreIds) {
+          await tx
+            .insert(mangaGenres)
+            .values({ mangaId: mangaRecord.id, genreId })
+            .onConflictDoNothing();
+        }
       }
 
       // Upsert verified external chapters WITHOUT overwriting existing reader chapters with pages
@@ -675,4 +714,81 @@ export async function importCuratedRealCatalog(options?: {
     succeededCount,
     hiddenDemoCount,
   };
+}
+
+/**
+ * Idempotent cover backfill for PostgreSQL.
+ * Inspects MangaDex comics whose cover_url or cover_source_url is missing,
+ * resolves the canonical cover_art filename (including GET /cover/{coverId} fallback),
+ * and updates ONLY cover metadata fields without touching chapters, genres, bookmarks, or users.
+ */
+export async function backfillMissingCovers(options?: {
+  forceAll?: boolean;
+}): Promise<{ checked: number; updated: number; failed: number; details: Array<{ title: string; status: string; coverUrl: string | null }> }> {
+  const rows = await db
+    .select({
+      id: mangas.id,
+      title: mangas.title,
+      sourceProvider: mangas.sourceProvider,
+      externalId: mangas.externalId,
+      coverUrl: mangas.coverUrl,
+      coverSourceUrl: mangas.coverSourceUrl,
+    })
+    .from(mangas)
+    .where(eq(mangas.sourceProvider, 'mangadex'));
+
+  const targets = options?.forceAll
+    ? rows
+    : rows.filter((r) => !r.coverUrl || !r.coverSourceUrl);
+
+  let updated = 0;
+  let failed = 0;
+  const details: Array<{ title: string; status: string; coverUrl: string | null }> = [];
+
+  for (const row of targets) {
+    if (!row.externalId || !isValidMangaDexId(row.externalId)) {
+      failed += 1;
+      details.push({ title: row.title, status: 'INVALID_ID', coverUrl: row.coverUrl });
+      continue;
+    }
+
+    try {
+      const raw = await fetchMangaDexById(row.externalId);
+      if (!raw) {
+        failed += 1;
+        details.push({ title: row.title, status: 'NOT_FOUND', coverUrl: row.coverUrl });
+        continue;
+      }
+
+      const mapped = mapMangaDexPayload(raw, row.title);
+      if (!mapped.coverUrl) {
+        failed += 1;
+        await db
+          .update(mangas)
+          .set({ importStatus: 'NEEDS_REVIEW', lastSyncedAt: new Date(), updatedAt: new Date() })
+          .where(eq(mangas.id, row.id));
+        details.push({ title: row.title, status: 'NEEDS_REVIEW', coverUrl: null });
+        continue;
+      }
+
+      await db
+        .update(mangas)
+        .set({
+          coverUrl: mapped.coverUrl,
+          coverSourceUrl: mapped.coverSourceUrl,
+          importStatus: 'APPROVED',
+          lastSyncedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(eq(mangas.id, row.id));
+      updated += 1;
+      details.push({ title: row.title, status: 'UPDATED', coverUrl: mapped.coverUrl });
+      await sleep(220);
+    } catch {
+      failed += 1;
+      details.push({ title: row.title, status: 'ERROR', coverUrl: row.coverUrl });
+    }
+  }
+
+  return { checked: targets.length, updated, failed, details };
 }

@@ -36,6 +36,7 @@ import {
   serializeManualOverrideFields,
 } from '../../utils/catalogMapper.ts';
 import {
+  backfillMissingCovers,
   fetchMangaDexStats,
   importCuratedRealCatalog,
   searchMangaDex,
@@ -1567,6 +1568,23 @@ router.patch('/users/:id/status', async (req: AuthRequest, res) => {
   } catch (error) {
     console.error('Admin update user status failed:', error);
     res.status(500).json({ error: 'Gagal memperbarui status pengguna.' });
+  }
+});
+
+router.post('/covers/backfill', async (req: AuthRequest, res) => {
+  try {
+    const forceAll = req.body?.forceAll === true;
+    const summary = await backfillMissingCovers({ forceAll });
+    await logAdminActivity(
+      req,
+      'BACKFILL_COVERS',
+      'CATALOG',
+      `Backfill cover MangaDex: ${summary.updated}/${summary.checked} diperbarui, ${summary.failed} gagal`,
+    );
+    res.json({ summary });
+  } catch (error) {
+    console.error('Admin cover backfill failed:', error);
+    res.status(500).json({ error: 'Gagal menjalankan backfill cover.' });
   }
 });
 

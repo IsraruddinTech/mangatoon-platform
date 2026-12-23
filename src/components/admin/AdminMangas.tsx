@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
   Ban,
-  BookOpen,
   CheckCircle2,
   CloudDownload,
   ExternalLink,
@@ -15,6 +14,7 @@ import {
   Upload,
   X,
 } from 'lucide-react';
+import { CoverImage } from '../CoverImage';
 import { useToast } from '../../context/ToastContext';
 import { apiRequest } from '../../lib/api';
 import type { Comic, ComicImportStatus, Genre } from '../../types/comic';
@@ -508,18 +508,18 @@ export function AdminMangas() {
                     <tr key={comic.id} className="hover:bg-white/[0.02]">
                       <td className="px-5 py-3.5">
                         <div className="flex items-center gap-3">
-                          {comic.coverUrl ? (
-                            <img
+                          <div className="relative h-12 w-8 rounded overflow-hidden bg-[#0E1017] shrink-0">
+                            <CoverImage
                               src={comic.coverUrl}
                               alt={comic.title}
-                              referrerPolicy="no-referrer"
-                              className="h-12 w-9 rounded object-cover bg-[#1B1F2C] shrink-0"
+                              loading="lazy"
+                              decoding="async"
+                              showFallbackTitle={false}
+                              iconClassName="h-4 w-4 text-zinc-500"
+                              fallbackClassName="flex h-full w-full items-center justify-center bg-[#0E1017]"
+                              className="h-full w-full object-contain"
                             />
-                          ) : (
-                            <div className="h-12 w-9 rounded bg-[#1B1F2C] flex items-center justify-center shrink-0">
-                              <BookOpen className="h-4 w-4 text-zinc-500" />
-                            </div>
-                          )}
+                          </div>
                           <div className="min-w-0">
                             <p className="font-semibold text-white truncate max-w-[210px]">
                               {comic.title}
@@ -726,16 +726,18 @@ export function AdminMangas() {
                   mdResults.map((cand) => (
                     <div key={cand.externalId} className="flex items-center justify-between gap-3 p-3.5">
                       <div className="flex items-center gap-3 min-w-0">
-                        {cand.coverUrl ? (
-                          <img
+                        <div className="relative h-15 w-10 rounded overflow-hidden bg-[#0E1017] shrink-0">
+                          <CoverImage
                             src={cand.coverUrl}
                             alt={cand.title}
-                            referrerPolicy="no-referrer"
-                            className="h-14 w-10 rounded object-cover bg-[#181B26] shrink-0"
+                            loading="lazy"
+                            decoding="async"
+                            showFallbackTitle={false}
+                            iconClassName="h-4 w-4 text-zinc-500"
+                            fallbackClassName="flex h-full w-full items-center justify-center bg-[#0E1017]"
+                            className="h-full w-full object-contain"
                           />
-                        ) : (
-                          <div className="h-14 w-10 rounded bg-[#181B26] shrink-0" />
-                        )}
+                        </div>
                         <div className="min-w-0">
                           <p className="text-sm font-semibold text-white truncate">{cand.title}</p>
                           <p className="text-xs text-zinc-400 truncate">
@@ -937,18 +939,18 @@ export function AdminMangas() {
                   Cover Komik (URL Sumber Terverifikasi atau Unggahan)
                 </label>
                 <div className="flex flex-col sm:flex-row gap-3 items-start">
-                  {form.coverUrl ? (
-                    <img
+                  <div className="relative h-24 w-16 rounded-md overflow-hidden bg-[#0E1017] border border-white/10 shrink-0">
+                    <CoverImage
                       src={form.coverUrl}
                       alt="Preview cover"
-                      referrerPolicy="no-referrer"
-                      className="h-24 w-18 rounded-md object-cover bg-[#0D0F15] border border-white/10 shrink-0"
+                      loading="eager"
+                      decoding="async"
+                      showFallbackTitle={false}
+                      iconClassName="h-5 w-5 text-zinc-600"
+                      fallbackClassName="flex h-full w-full items-center justify-center bg-[#0E1017]"
+                      className="h-full w-full object-contain"
                     />
-                  ) : (
-                    <div className="h-24 w-18 rounded-md bg-[#0D0F15] border border-white/10 shrink-0 flex items-center justify-center">
-                      <BookOpen className="h-5 w-5 text-zinc-600" />
-                    </div>
-                  )}
+                  </div>
                   <div className="flex-1 w-full space-y-2">
                     <input
                       id="manga-cover-url"

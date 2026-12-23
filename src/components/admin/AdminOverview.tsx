@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { CoverImage } from '../CoverImage';
 import { apiRequest } from '../../lib/api';
 import type { ActivityLog, AdminOverviewStats, Comic } from '../../types/comic';
 
@@ -108,12 +109,18 @@ export function AdminOverview() {
                   <tr key={comic.id} className="hover:bg-white/[0.02]">
                     <td className="px-5 py-3">
                       <div className="flex items-center gap-3">
-                        <img
-                          src={comic.coverUrl}
-                          alt={comic.title}
-                          referrerPolicy="no-referrer"
-                          className="h-11 w-8 rounded object-cover bg-[#1B1F2C] shrink-0"
-                        />
+                        <div className="relative h-12 w-8 rounded overflow-hidden bg-[#0E1017] shrink-0">
+                          <CoverImage
+                            src={comic.coverUrl}
+                            alt={comic.title}
+                            loading="lazy"
+                            decoding="async"
+                            showFallbackTitle={false}
+                            iconClassName="h-4 w-4 text-zinc-500"
+                            fallbackClassName="flex h-full w-full items-center justify-center bg-[#0E1017]"
+                            className="h-full w-full object-contain"
+                          />
+                        </div>
                         <div className="min-w-0">
                           <p className="font-medium text-white truncate max-w-[200px]">
                             {comic.title}

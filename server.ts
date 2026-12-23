@@ -3,13 +3,15 @@ import path from 'node:path';
 import express from 'express';
 import { count, eq, sql } from 'drizzle-orm';
 import { createServer as createViteServer } from 'vite';
-import { db } from './src/db/index.ts';
+import { db, isDatabaseConfigured } from './src/db/index.ts';
 import { users } from './src/db/schema.ts';
+import { createMockApiRouter } from './src/server/mockApi.ts';
 import authRoutes from './src/server/routes/auth.ts';
 import comicRoutes from './src/server/routes/comics.ts';
 import bookmarkRoutes from './src/server/routes/bookmarks.ts';
 import adminRoutes from './src/server/routes/admin.ts';
 import { renderDemoComicPageSvg, renderDemoCoverSvg } from './src/server/demoPages.ts';
+import { handleMangaDexCoverProxy } from './src/server/coverProxy.ts';
 import { getSessionSecretStatus } from './src/utils/crypto.ts';
 import { getStorageConfigSummary, imageStorage } from './src/utils/storage.ts';
 
@@ -38,10 +40,41 @@ async function startServer() {
     );
   }
 
+  // Build strict, non-wildcard image allowlist for HTML responses
+  const imgSrcOrigins = [
+    "'self'",
+    'data:',
+    'blob:',
+    'https://uploads.mangadex.org',
+    'https://dw9to29mmj727.cloudfront.net',
+    'https://library.si.edu',
+    'https://iiif.archive.org',
+    'https://storage.googleapis.com',
+  ];
+  const gcsPublicBase = (process.env['GCS_PUBLIC_BASE_URL'] || '').trim();
+  if (gcsPublicBase) {
+    try {
+      const origin = new URL(gcsPublicBase).origin;
+      if (origin.startsWith('https://') && !imgSrcOrigins.includes(origin)) {
+        imgSrcOrigins.push(origin);
+      }
+    } catch {
+      // Ignore invalid GCS_PUBLIC_BASE_URL
+    }
+  }
+  const htmlCspHeader = `img-src ${imgSrcOrigins.join(' ')}; object-src 'none'; base-uri 'self';`;
+
   // Security headers (iframe-compatible)
-  app.use((_req, res, next) => {
+  app.use((req, res, next) => {
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    if (
+      req.method === 'GET' &&
+      !req.path.startsWith('/api/') &&
+      !req.path.startsWith('/uploads/')
+    ) {
+      res.setHeader('Content-Security-Policy', htmlCspHeader);
+    }
     next();
   });
 
@@ -97,43 +130,53 @@ async function startServer() {
     res.send(renderDemoComicPageSvg(slug, chapter, page));
   });
 
-  // Safe readiness/health check (never exposes secrets, bucket names, or credentials)
-  app.get('/api/health', async (_req, res) => {
-    try {
-      await db.execute(sql`SELECT 1`);
-      const [{ value: adminCount }] = await db
-        .select({ value: count() })
-        .from(users)
-        .where(eq(users.role, 'ADMIN'));
+  // Strict, SSRF-safe, cached proxy for MangaDex covers (uploads.mangadex.org blocks browser UAs with 403)
+  app.get('/api/images/mangadex-cover/:mangaId/:fileName', handleMangaDexCoverProxy);
 
-      const session = getSessionSecretStatus();
-      const storage = getStorageConfigSummary();
-      const bootstrapPasscodeConfigured =
-        (process.env['ADMIN_BOOTSTRAP_PASSCODE'] || '').trim().length > 0;
+  if (!isDatabaseConfigured) {
+    console.warn(
+      '[MangaToon] WARNING: SQL_HOST/SQL_DB_NAME/SQL_USER not set — running with in-memory demo store. Provision Cloud SQL for persistent storage.',
+    );
+    app.use('/api', createMockApiRouter(IS_PROD));
+  } else {
+    // Safe readiness/health check (never exposes secrets, bucket names, or credentials)
+    app.get('/api/health', async (_req, res) => {
+      try {
+        await db.execute(sql`SELECT 1`);
+        const [{ value: adminCount }] = await db
+          .select({ value: count() })
+          .from(users)
+          .where(eq(users.role, 'ADMIN'));
 
-      res.json({
-        status: 'ok',
-        environment: IS_PROD ? 'production' : 'development',
-        database: 'connected',
-        sessionSecretConfigured: session.configured && session.meetsMinEntropy,
-        storageProvider: storage.provider,
-        adminInitialized: adminCount > 0,
-        bootstrapPasscodeConfigured,
-      });
-    } catch (error) {
-      console.error('Health check failed:', error);
-      res.status(503).json({
-        status: 'error',
-        database: 'disconnected',
-      });
-    }
-  });
+        const session = getSessionSecretStatus();
+        const storage = getStorageConfigSummary();
+        const bootstrapPasscodeConfigured =
+          (process.env['ADMIN_BOOTSTRAP_PASSCODE'] || '').trim().length > 0;
 
-  // API routes
-  app.use('/api/auth', authRoutes);
-  app.use('/api/bookmarks', bookmarkRoutes);
-  app.use('/api/admin', adminRoutes);
-  app.use('/api', comicRoutes);
+        res.json({
+          status: 'ok',
+          environment: IS_PROD ? 'production' : 'development',
+          database: 'connected',
+          sessionSecretConfigured: session.configured && session.meetsMinEntropy,
+          storageProvider: storage.provider,
+          adminInitialized: adminCount > 0,
+          bootstrapPasscodeConfigured,
+        });
+      } catch (error) {
+        console.error('Health check failed:', error);
+        res.status(503).json({
+          status: 'error',
+          database: 'disconnected',
+        });
+      }
+    });
+
+    // API routes
+    app.use('/api/auth', authRoutes);
+    app.use('/api/bookmarks', bookmarkRoutes);
+    app.use('/api/admin', adminRoutes);
+    app.use('/api', comicRoutes);
+  }
 
   // API 404 handler
   app.use('/api', (_req, res) => {

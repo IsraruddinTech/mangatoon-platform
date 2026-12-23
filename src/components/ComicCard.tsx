@@ -1,5 +1,5 @@
-import { useState } from 'react';
-import { BookOpen, Star } from 'lucide-react';
+import { Star } from 'lucide-react';
+import { CoverImage } from './CoverImage';
 import type { Comic } from '../types/comic';
 
 interface ComicCardProps {
@@ -9,8 +9,6 @@ interface ComicCardProps {
 }
 
 export function ComicCard({ comic, onNavigate, showLatestChapter = false }: ComicCardProps) {
-  const [imgError, setImgError] = useState(false);
-
   const genrePreview = comic.genres
     .slice(0, 2)
     .map((g) => g.name)
@@ -26,25 +24,18 @@ export function ComicCard({ comic, onNavigate, showLatestChapter = false }: Comi
         }}
         className="flex flex-col focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E11D48] rounded-lg"
       >
-        <div className="relative aspect-[3/4] w-full overflow-hidden rounded-lg bg-[#151822] border border-white/[0.08] transition-transform duration-200 ease-out group-hover:-translate-y-1">
-          {!imgError && comic.coverUrl ? (
-            <img
-              src={comic.coverUrl}
-              alt={`Sampul komik ${comic.title}`}
-              loading="lazy"
-              referrerPolicy="no-referrer"
-              onError={() => setImgError(true)}
-              className="h-full w-full object-cover scale-[1.05] transition-transform duration-300 ease-out group-hover:scale-[1.09]"
-            />
-          ) : (
-            <div className="flex h-full w-full flex-col items-center justify-center gap-2 bg-gradient-to-br from-[#1C1F2B] to-[#0E1016] p-4 text-center">
-              <BookOpen className="h-8 w-8 text-zinc-500" aria-hidden="true" />
-              <span className="text-xs font-medium text-zinc-400 line-clamp-2">{comic.title}</span>
-            </div>
-          )}
+        <div className="relative aspect-[2/3] w-full overflow-hidden rounded-lg bg-[#0E1017] border border-white/[0.08] transition-transform duration-200 ease-out group-hover:-translate-y-1">
+          <CoverImage
+            src={comic.coverUrl}
+            alt={`Sampul komik ${comic.title}`}
+            title={comic.title}
+            loading="lazy"
+            decoding="async"
+            className="h-full w-full object-contain object-center transition-transform duration-300 ease-out group-hover:scale-[1.02]"
+          />
 
           {/* Subtle bottom gradient for rating legibility */}
-          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-16 bg-gradient-to-t from-black/85 via-black/40 to-transparent" />
+          <div className="pointer-events-none absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/85 via-black/45 to-transparent" />
           <div className="absolute bottom-2.5 left-3 right-3 flex items-center justify-between text-xs text-white/95">
             <span className="font-medium tracking-wide">{comic.type}</span>
             <span className="inline-flex items-center gap-1 font-mono-num font-medium">

@@ -12,7 +12,7 @@ import {
 let seedPromise: Promise<void> | null = null;
 let seeded = false;
 
-const INITIAL_GENRES = [
+export const INITIAL_GENRES = [
   { name: 'Action', slug: 'action', description: 'Pertarungan intens, seni bela diri, dan konflik berskala besar.' },
   { name: 'Fantasy', slug: 'fantasy', description: 'Dunia sihir, kerajaan kuno, dan makhluk mitologi.' },
   { name: 'Mystery', slug: 'mystery', description: 'Teka-teki kriminal, investigasi detektif, dan konspirasi gelap.' },
@@ -25,7 +25,7 @@ const INITIAL_GENRES = [
   { name: 'Supernatural', slug: 'supernatural', description: 'Kekuatan di luar nalar, segel kuno, dan fenomena misterius.' },
 ];
 
-const INITIAL_MANGAS = [
+export const INITIAL_MANGAS = [
   {
     title: 'Crimson Eclipse',
     slug: 'crimson-eclipse',
