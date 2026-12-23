@@ -16,11 +16,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import 'dotenv/config';
 import pg from 'pg';
+import { validateMigrationSql } from './migrationSafety.mjs';
 
 const args = new Set(process.argv.slice(2));
 const shouldApply = args.has('--apply');
 const confirmBackup = args.has('--confirm-backup');
 const strictUnpooled = args.has('--strict-unpooled');
+const checkSafetyOnly = args.has('--check-safety');
 
 const CORE_TABLES = [
   'users',
@@ -123,6 +125,32 @@ function shouldUseSsl(url) {
   } catch {
     return true;
   }
+}
+
+if (checkSafetyOnly) {
+  let hasError = false;
+  for (const relPath of MIGRATION_FILES) {
+    const sqlPath = path.resolve(process.cwd(), relPath);
+    if (!fs.existsSync(sqlPath)) {
+      console.error(`[FAIL] Missing migration file: ${relPath}`);
+      hasError = true;
+      continue;
+    }
+    const migrationSql = fs.readFileSync(sqlPath, 'utf8');
+    const safety = validateMigrationSql(migrationSql, relPath);
+    if (!safety.ok) {
+      console.error(`[FAIL] ${relPath}:`);
+      for (const v of safety.violations) console.error(`  - ${v}`);
+      hasError = true;
+    } else if (safety.allowedDeletes.length > 0) {
+      console.log(
+        `[PASS] ${relPath} (${safety.allowedDeletes.length} allowlisted DELETE(s) verified: ${safety.allowedDeletes.map((d) => d.table).join(', ')})`,
+      );
+    } else {
+      console.log(`[PASS] ${relPath} (0 destructive operations)`);
+    }
+  }
+  process.exit(hasError ? 1 : 0);
 }
 
 // 1. Report presence of environment variables (NEVER print values or hostnames)
@@ -262,9 +290,18 @@ async function main() {
           process.exit(1);
         }
         const migrationSql = fs.readFileSync(sqlPath, 'utf8');
-        if (/\b(DROP\s+TABLE|TRUNCATE)\b/i.test(migrationSql)) {
-          console.error(`[FAIL] Safety check rejected destructive SQL in ${relPath}.`);
+        const safety = validateMigrationSql(migrationSql, relPath);
+        if (!safety.ok) {
+          console.error(`[FAIL] Safety check rejected destructive SQL in ${relPath}:`);
+          for (const v of safety.violations) {
+            console.error(`  - ${v}`);
+          }
           process.exit(1);
+        }
+        if (safety.allowedDeletes.length > 0) {
+          console.log(
+            `[AUDIT] ${relPath}: ${safety.allowedDeletes.length} allowlisted DELETE(s) verified with safeguard context.`,
+          );
         }
         console.log(`[APPLY] Running ${relPath} ...`);
         await client.query(migrationSql);
