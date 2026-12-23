@@ -59,4 +59,16 @@ BEGIN
   END IF;
 END $$;
 
+DO $$
+BEGIN
+  IF to_regclass('public.schema_migrations') IS NOT NULL THEN
+    INSERT INTO schema_migrations (id, description)
+    VALUES (
+      '0003_merge_scifi_genre',
+      'Merge duplicate sci-fi genre into canonical science-fiction without data loss'
+    )
+    ON CONFLICT (id) DO NOTHING;
+  END IF;
+END $$;
+
 COMMIT;

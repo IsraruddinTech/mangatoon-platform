@@ -42,8 +42,11 @@ ALTER TABLE users ALTER COLUMN uid DROP NOT NULL;
 DO $$
 BEGIN
   IF to_regclass('public.schema_migrations') IS NOT NULL THEN
-    INSERT INTO schema_migrations (id)
-    VALUES ('0004_user_sessions_and_auth')
+    INSERT INTO schema_migrations (id, description)
+    VALUES (
+      '0004_user_sessions_and_auth',
+      'Add user_sessions and password_reset_tokens tables and keep users.uid nullable'
+    )
     ON CONFLICT (id) DO NOTHING;
   END IF;
 END $$;

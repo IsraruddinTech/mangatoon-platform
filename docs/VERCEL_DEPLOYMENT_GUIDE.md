@@ -27,11 +27,11 @@ Panduan ini merinci langkah deployment satu project Vercel untuk **React 19 + Vi
 ## 4. Migrasi Skema & Verifikasi
 
 ```bash
-# Audit sebelum migrasi
-node scripts/verify-db-migration.mjs --audit
+# Audit sebelum migrasi (memeriksa env, region Singapore, SELECT 1, dan status DB kosong/terisi)
+node scripts/verify-db-migration.mjs --audit --strict-unpooled
 
-# Terapkan migrasi idempotent (0002, 0003, 0004)
-node scripts/verify-db-migration.mjs --apply --confirm-backup
+# Terapkan migrasi idempotent berurutan (0001, 0002, 0003, 0004)
+node scripts/verify-db-migration.mjs --apply --confirm-backup --strict-unpooled
 ```
 
 Daftar tabel inti yang dipertahankan: `users`, `genres`, `mangas`, `manga_genres`, `chapters`, `chapter_pages`, `bookmarks`, `activity_logs`, `user_sessions`, `password_reset_tokens`, `reading_progress`, `reading_history`, `user_genre_preferences`, `manga_ratings`, `manga_reviews`, `review_likes`, `notifications`, `content_import_logs`.
