@@ -356,8 +356,48 @@ export const contentImportLogs = pgTable(
   (table) => [index('content_import_logs_created_idx').on(table.createdAt)],
 );
 
+export const userSessions = pgTable(
+  'user_sessions',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: timestamp('expires_at').notNull(),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+    lastUsedAt: timestamp('last_used_at').defaultNow().notNull(),
+    userAgent: text('user_agent'),
+    revokedAt: timestamp('revoked_at'),
+  },
+  (table) => [
+    index('user_sessions_user_idx').on(table.userId),
+    index('user_sessions_expires_idx').on(table.expiresAt),
+  ],
+);
+
+export const passwordResetTokens = pgTable(
+  'password_reset_tokens',
+  {
+    id: serial('id').primaryKey(),
+    userId: integer('user_id')
+      .notNull()
+      .references(() => users.id, { onDelete: 'cascade' }),
+    tokenHash: text('token_hash').notNull().unique(),
+    expiresAt: timestamp('expires_at').notNull(),
+    usedAt: timestamp('used_at'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('password_reset_tokens_user_idx').on(table.userId),
+    index('password_reset_tokens_expires_idx').on(table.expiresAt),
+  ],
+);
+
 // Drizzle Relations
 export const usersRelations = relations(users, ({ many }) => ({
+  sessions: many(userSessions),
+  passwordResetTokens: many(passwordResetTokens),
   bookmarks: many(bookmarks),
   activityLogs: many(activityLogs),
   readingProgress: many(readingProgress),
@@ -366,6 +406,20 @@ export const usersRelations = relations(users, ({ many }) => ({
   ratings: many(mangaRatings),
   reviews: many(mangaReviews),
   notifications: many(notifications),
+}));
+
+export const userSessionsRelations = relations(userSessions, ({ one }) => ({
+  user: one(users, {
+    fields: [userSessions.userId],
+    references: [users.id],
+  }),
+}));
+
+export const passwordResetTokensRelations = relations(passwordResetTokens, ({ one }) => ({
+  user: one(users, {
+    fields: [passwordResetTokens.userId],
+    references: [users.id],
+  }),
 }));
 
 export const genresRelations = relations(genres, ({ many }) => ({

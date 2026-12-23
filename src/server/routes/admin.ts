@@ -1,7 +1,6 @@
 import crypto from 'node:crypto';
 import { Router } from 'express';
-import multer from 'multer';
-import { asc, count, desc, eq, ilike, inArray, or } from 'drizzle-orm';
+import { and, asc, count, desc, eq, ilike, inArray, isNull, or } from 'drizzle-orm';
 import { db } from '../../db/index.ts';
 import {
   activityLogs,
@@ -12,25 +11,22 @@ import {
   mangaGenres,
   mangaReviews,
   mangas,
+  userSessions,
   users,
 } from '../../db/schema.ts';
 import { ensureSeeded } from '../../db/seed.ts';
 import { requireAdmin, requireAuth, type AuthRequest } from '../../middleware/auth.ts';
+import { hashPassword } from '../../utils/crypto.ts';
 import {
   isSafeExternalUrl,
   isSafeImageUrl,
   isValidComicStatus,
   isValidComicType,
   isValidImportStatus,
-  MAX_UPLOAD_BYTES,
   slugify,
+  validatePassword,
   validateStrictPageReorder,
 } from '../../utils/validation.ts';
-import {
-  detectImageMimeFromMagicBytes,
-  isAllowedUploadFile,
-} from '../../utils/serverUpload.ts';
-import { imageStorage } from '../../utils/storage.ts';
 import {
   isValidMangaDexId,
   parseManualOverrideFields,
@@ -55,105 +51,9 @@ function getPgErrorCode(error: unknown): string | undefined {
   );
 }
 
-class UploadValidationError extends Error {
-  statusCode = 400;
-  constructor(message: string) {
-    super(message);
-    this.name = 'UploadValidationError';
-  }
-}
-
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: {
-    fileSize: MAX_UPLOAD_BYTES,
-    files: 30,
-  },
-  fileFilter: (_req, file, cb) => {
-    if (!isAllowedUploadFile(file.mimetype, file.originalname)) {
-      cb(
-        new UploadValidationError(
-          'Tipe atau ekstensi file tidak diizinkan. Hanya gambar PNG, JPG, WEBP, atau GIF.',
-        ),
-      );
-      return;
-    }
-    cb(null, true);
-  },
-});
-
-function validateImageBuffer(file: Express.Multer.File): { mime: string; ext: string } {
-  if (!file || !file.buffer || file.buffer.length === 0) {
-    throw new UploadValidationError('File gambar kosong.');
-  }
-  if (file.size > MAX_UPLOAD_BYTES || file.buffer.length > MAX_UPLOAD_BYTES) {
-    throw new UploadValidationError('Ukuran file gambar maksimal 5 MB.');
-  }
-  if (!isAllowedUploadFile(file.mimetype, file.originalname)) {
-    throw new UploadValidationError(
-      'Tipe atau ekstensi file tidak diizinkan. Hanya gambar PNG, JPG, WEBP, atau GIF.',
-    );
-  }
-  const detected = detectImageMimeFromMagicBytes(file.buffer);
-  if (!detected) {
-    throw new UploadValidationError(
-      'Konten file bukan gambar PNG, JPG, WEBP, atau GIF yang valid.',
-    );
-  }
-  return detected;
-}
-
-async function storeValidatedImage(
-  file: Express.Multer.File,
-  detected: { mime: string; ext: string },
-): Promise<string> {
-  const filename = `${Date.now()}-${crypto.randomUUID()}${detected.ext}`;
-  const stored = await imageStorage.saveImage({
-    buffer: file.buffer,
-    filename,
-    contentType: detected.mime,
-  });
-  return stored.url;
-}
-
-async function saveValidatedImage(file: Express.Multer.File): Promise<string> {
-  const detected = validateImageBuffer(file);
-  return storeValidatedImage(file, detected);
-}
-
-// Deletes managed uploaded files only when zero DB records still reference them.
-// Demo assets (/src/assets/*, /api/demo-pages/*) and external URLs are never touched.
-async function cleanupUnusedManagedImages(urls: Array<string | null | undefined>): Promise<void> {
-  const managedUrls = Array.from(
-    new Set(
-      urls.filter(
-        (u): u is string => typeof u === 'string' && Boolean(imageStorage.extractManagedFilename(u)),
-      ),
-    ),
-  );
-  if (managedUrls.length === 0) return;
-
-  for (const url of managedUrls) {
-    try {
-      const [[mangaRef], [pageRef]] = await Promise.all([
-        db
-          .select({ id: mangas.id })
-          .from(mangas)
-          .where(or(eq(mangas.coverUrl, url), eq(mangas.bannerUrl, url)))
-          .limit(1),
-        db
-          .select({ id: chapterPages.id })
-          .from(chapterPages)
-          .where(eq(chapterPages.imageUrl, url))
-          .limit(1),
-      ]);
-      if (!mangaRef && !pageRef) {
-        await imageStorage.deleteByUrl(url);
-      }
-    } catch (err) {
-      console.error('Orphan upload cleanup failed:', err);
-    }
-  }
+// External URL image mode is used on Vercel serverless deployments (no local disk/GCS storage).
+async function cleanupUnusedManagedImages(_urls: Array<string | null | undefined>): Promise<void> {
+  // No-op: images are managed via external verified URLs rather than binary server storage.
 }
 
 async function logAdminActivity(
@@ -234,19 +134,12 @@ router.get('/overview', async (_req, res) => {
   }
 });
 
-// FILE UPLOAD (Single Cover / Banner / Page replacement)
-router.post('/upload', upload.single('image'), async (req, res) => {
-  try {
-    if (!req.file) {
-      res.status(400).json({ error: 'Tidak ada file gambar yang diunggah.' });
-      return;
-    }
-    const url = await saveValidatedImage(req.file);
-    res.status(201).json({ url });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : 'Gagal mengunggah gambar.';
-    res.status(400).json({ error: message });
-  }
+// Binary file uploads are disabled in favor of verified external image URLs (stateless Vercel Functions).
+router.post('/upload', (_req, res) => {
+  res.status(400).json({
+    error:
+      'Upload file binary dinonaktifkan pada deployment serverless. Masukkan URL gambar eksternal (HTTPS) yang valid dan diizinkan.',
+  });
 });
 
 // B. MANAGEMENT MANGA
@@ -1223,73 +1116,11 @@ router.get('/chapters/:chapterId/pages', async (req, res) => {
   }
 });
 
-router.post('/chapters/:chapterId/pages/upload', upload.array('images', 30), async (req: AuthRequest, res) => {
-  const uploadedUrls: string[] = [];
-  try {
-    const chapterId = Number.parseInt(String(req.params['chapterId'] ?? ''), 10);
-    if (!Number.isInteger(chapterId) || chapterId <= 0) {
-      res.status(400).json({ error: 'ID chapter tidak valid.' });
-      return;
-    }
-
-    const [chapter] = await db.select().from(chapters).where(eq(chapters.id, chapterId)).limit(1);
-    if (!chapter) {
-      res.status(404).json({ error: 'Chapter tidak ditemukan.' });
-      return;
-    }
-
-    const files = Array.isArray(req.files) ? req.files : [];
-    if (files.length === 0) {
-      res.status(400).json({ error: 'Pilih minimal satu file gambar untuk diunggah.' });
-      return;
-    }
-
-    // Validate ALL files (MIME, extension, size, magic bytes) BEFORE writing any object to storage
-    const validated = files.map((file) => ({
-      file,
-      detected: validateImageBuffer(file),
-    }));
-
-    for (const item of validated) {
-      const url = await storeValidatedImage(item.file, item.detected);
-      uploadedUrls.push(url);
-    }
-
-    const existingPages = await db
-      .select({ pageNumber: chapterPages.pageNumber })
-      .from(chapterPages)
-      .where(eq(chapterPages.chapterId, chapterId))
-      .orderBy(desc(chapterPages.pageNumber));
-
-    let nextPageNum = (existingPages[0]?.pageNumber ?? 0) + 1;
-
-    const inserted = await db
-      .insert(chapterPages)
-      .values(
-        uploadedUrls.map((url) => ({
-          chapterId,
-          pageNumber: nextPageNum++,
-          imageUrl: url,
-          caption: `Halaman ${nextPageNum - 1}`,
-        })),
-      )
-      .returning();
-
-    await logAdminActivity(
-      req,
-      'UPLOAD',
-      'PAGES',
-      `${inserted.length} halaman pada Chapter ${chapter.chapterNumber}`,
-    );
-
-    res.status(201).json({ pages: inserted });
-  } catch (error) {
-    // Roll back any uploaded objects if an error occurred before DB commit
-    await Promise.all(uploadedUrls.map((url) => imageStorage.deleteByUrl(url).catch(() => undefined)));
-    console.error('Admin upload pages failed:', error);
-    const message = error instanceof Error ? error.message : 'Gagal mengunggah halaman gambar.';
-    res.status(400).json({ error: message });
-  }
+router.post('/chapters/:chapterId/pages/upload', (_req, res) => {
+  res.status(400).json({
+    error:
+      'Upload file binary dinonaktifkan pada deployment serverless. Tambahkan halaman menggunakan URL gambar eksternal (HTTPS) yang valid.',
+  });
 });
 
 router.post('/chapters/:chapterId/pages', async (req: AuthRequest, res) => {
@@ -1571,6 +1402,13 @@ router.patch('/users/:id/status', async (req: AuthRequest, res) => {
       return;
     }
 
+    if (!isActive) {
+      await db
+        .update(userSessions)
+        .set({ revokedAt: new Date() })
+        .where(and(eq(userSessions.userId, id), isNull(userSessions.revokedAt)));
+    }
+
     await logAdminActivity(
       req,
       isActive ? 'ACTIVATE' : 'DEACTIVATE',
@@ -1581,6 +1419,68 @@ router.patch('/users/:id/status', async (req: AuthRequest, res) => {
   } catch (error) {
     console.error('Admin update user status failed:', error);
     res.status(500).json({ error: 'Gagal memperbarui status pengguna.' });
+  }
+});
+
+router.post('/users/:id/reset-password', async (req: AuthRequest, res) => {
+  try {
+    const id = Number.parseInt(String(req.params['id'] ?? ''), 10);
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID pengguna tidak valid.' });
+      return;
+    }
+    const pwdCheck = validatePassword(newPassword);
+    if (!pwdCheck.valid) {
+      res.status(400).json({ error: pwdCheck.message });
+      return;
+    }
+
+    const passwordHash = await hashPassword(newPassword);
+    const now = new Date();
+
+    const updated = await db.transaction(async (tx) => {
+      const [row] = await tx
+        .update(users)
+        .set({ passwordHash, updatedAt: now })
+        .where(eq(users.id, id))
+        .returning({
+          id: users.id,
+          name: users.name,
+          email: users.email,
+          role: users.role,
+          isActive: users.isActive,
+          createdAt: users.createdAt,
+        });
+      if (!row) return null;
+
+      await tx
+        .update(userSessions)
+        .set({ revokedAt: now })
+        .where(and(eq(userSessions.userId, id), isNull(userSessions.revokedAt)));
+
+      return row;
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+      return;
+    }
+
+    await logAdminActivity(
+      req,
+      'RESET_PASSWORD',
+      'USER',
+      `Reset password manual untuk ${updated.email}`,
+    );
+    res.json({
+      message: `Password untuk ${updated.email} berhasil diatur ulang dan seluruh sesi lama telah dikeluarkan.`,
+      user: updated,
+    });
+  } catch (error) {
+    console.error('Admin reset password failed:', error);
+    res.status(500).json({ error: 'Gagal mengatur ulang password pengguna.' });
   }
 });
 

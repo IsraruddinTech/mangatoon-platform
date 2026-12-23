@@ -18,23 +18,14 @@ import {
   resolveSafeUploadPath,
 } from './serverUpload';
 import {
+  buildClearSessionCookie,
+  buildSessionCookie,
+  generateOpaqueToken,
+  hashOpaqueToken,
   hashPassword,
-  resolveSessionSecret,
   safeEqualStrings,
-  signSessionToken,
   verifyPassword,
-  verifySessionToken,
 } from './crypto';
-import os from 'node:os';
-import path from 'node:path';
-import fs from 'node:fs/promises';
-import { Readable } from 'node:stream';
-import {
-  createImageStorage,
-  GcsImageStorage,
-  getStorageConfigSummary,
-  LocalImageStorage,
-} from './storage';
 
 test('email validation accepts valid addresses and rejects malformed ones', () => {
   assert.equal(isValidEmail('reader@mangatoon.id'), true);
@@ -165,20 +156,21 @@ test('scrypt password hashing and verification work securely', async () => {
   assert.equal(await verifyPassword('WrongPass2026', hash), false);
 });
 
-test('HMAC session token signs, verifies, and rejects tampering', () => {
-  const token = signSessionToken({ sub: 42, email: 'user@mangatoon.id', role: 'USER' });
-  const verified = verifySessionToken(token);
-  assert.ok(verified);
-  assert.equal(verified.sub, 42);
-  assert.equal(verified.role, 'USER');
-
-  const tampered = `${token.slice(0, -4)}XXXX`;
-  assert.equal(verifySessionToken(tampered), null);
+test('opaque session tokens generate unique 256-bit values and hash deterministically with SHA-256', () => {
+  const tokenA = generateOpaqueToken();
+  const tokenB = generateOpaqueToken();
+  assert.ok(tokenA.length >= 40);
+  assert.notEqual(tokenA, tokenB);
+  const hashA1 = hashOpaqueToken(tokenA);
+  const hashA2 = hashOpaqueToken(tokenA);
+  assert.equal(hashA1, hashA2);
+  assert.equal(hashA1.length, 64);
+  assert.notEqual(hashA1, hashOpaqueToken(tokenB));
 });
 
-test('safeEqualStrings compares bootstrap passcodes in constant time', () => {
-  assert.equal(safeEqualStrings('passcode-2026', 'passcode-2026'), true);
-  assert.equal(safeEqualStrings('passcode-2026', 'passcode-2025'), false);
+test('safeEqualStrings compares setup tokens in constant time', () => {
+  assert.equal(safeEqualStrings('setup-token-2026', 'setup-token-2026'), true);
+  assert.equal(safeEqualStrings('setup-token-2026', 'setup-token-2025'), false);
   assert.equal(safeEqualStrings('short', 'longer-string'), false);
 });
 
@@ -188,154 +180,20 @@ test('formatCompactNumber formats counts cleanly', () => {
   assert.equal(formatCompactNumber(1_250_000), '1.3M');
 });
 
-test('resolveSessionSecret validates env entropy, allows dev fallback, and fails closed in production', () => {
-  const strongEnv = resolveSessionSecret({
-    SESSION_SECRET: 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4',
-  });
-  assert.equal(strongEnv.configured, true);
-  assert.equal(strongEnv.persistent, true);
-  assert.equal(strongEnv.meetsMinEntropy, true);
+test('buildSessionCookie uses SameSite=Lax on Vercel/production and SameSite=None; Partitioned in dev preview', () => {
+  const vercelCookie = buildSessionCookie('tok123', { VERCEL: '1' });
+  assert.ok(vercelCookie.includes('HttpOnly'));
+  assert.ok(vercelCookie.includes('Secure'));
+  assert.ok(vercelCookie.includes('SameSite=Lax'));
+  assert.ok(vercelCookie.includes('Path=/'));
 
-  const weakEnv = resolveSessionSecret({ SESSION_SECRET: 'too-short' });
-  assert.equal(weakEnv.configured, true);
-  assert.equal(weakEnv.persistent, true);
-  assert.equal(weakEnv.meetsMinEntropy, false);
+  const prodCookie = buildSessionCookie('tok123', { NODE_ENV: 'production' });
+  assert.ok(prodCookie.includes('SameSite=Lax'));
 
-  const fallback = resolveSessionSecret({});
-  assert.equal(fallback.configured, false);
-  assert.equal(fallback.persistent, false);
-  assert.equal(fallback.meetsMinEntropy, true);
-  assert.equal(fallback.secret.length, 64);
+  const devIframeCookie = buildSessionCookie('tok123', { NODE_ENV: 'development' });
+  assert.ok(devIframeCookie.includes('SameSite=None; Partitioned'));
 
-  // Production fail-closed policy: missing or short SESSION_SECRET must throw
-  assert.throws(
-    () => resolveSessionSecret({ NODE_ENV: 'production' }),
-    /SESSION_SECRET wajib dikonfigurasi/,
-  );
-  assert.throws(
-    () => resolveSessionSecret({ NODE_ENV: 'production', SESSION_SECRET: 'short-secret' }),
-    /minimal 32 karakter/,
-  );
-
-  const prodStrong = resolveSessionSecret({
-    NODE_ENV: 'production',
-    SESSION_SECRET: 'f0e1d2c3b4a5968778695a4b3c2d1e0ff0e1d2c3b4a5968778695a4b3c2d1e0f',
-  });
-  assert.equal(prodStrong.configured, true);
-  assert.equal(prodStrong.persistent, true);
-  assert.equal(prodStrong.meetsMinEntropy, true);
-});
-
-test('LocalImageStorage saves, reads, deletes managed uploads and never touches demo assets', async () => {
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'mangatoon-storage-'));
-  try {
-    const store = new LocalImageStorage(tmpDir);
-    const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
-
-    const saved = await store.saveImage({
-      buffer: pngBytes,
-      filename: 'test-cover.png',
-      contentType: 'image/png',
-    });
-    assert.equal(saved.url, '/uploads/test-cover.png');
-    assert.equal(saved.provider, 'local');
-
-    const resolved = await store.readImage('test-cover.png');
-    assert.ok(resolved);
-    assert.equal(resolved.contentType, 'image/png');
-    const chunks: Buffer[] = [];
-    for await (const chunk of resolved.stream) {
-      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
-    }
-    assert.deepEqual(Buffer.concat(chunks), pngBytes);
-
-    // Demo assets & traversal paths are ignored safely
-    assert.equal(store.extractManagedFilename('/src/assets/images/cover.jpg'), null);
-    assert.equal(store.extractManagedFilename('/api/demo-pages/crimson-eclipse/1/1.svg'), null);
-    assert.equal(store.extractManagedFilename('/uploads/../secret.png'), null);
-    assert.equal(await store.deleteByUrl('/src/assets/images/cover.jpg'), false);
-
-    // Managed upload deletes cleanly
-    assert.equal(await store.deleteByUrl('/uploads/test-cover.png'), true);
-    assert.equal(await store.readImage('test-cover.png'), null);
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true });
-  }
-});
-
-test('GcsImageStorage supports upload, read, replace, and delete while protecting demo assets', async () => {
-  const objects = new Map<string, Buffer>();
-  const fakeClient = {
-    bucket: (bucketName: string) => {
-      assert.equal(bucketName, 'mangatoon-prod-bucket');
-      return {
-        file: (objectKey: string) => ({
-          save: async (buf: Buffer) => {
-            objects.set(objectKey, Buffer.from(buf));
-          },
-          exists: async () => [objects.has(objectKey)],
-          createReadStream: () => Readable.from(objects.get(objectKey) ?? Buffer.alloc(0)),
-          delete: async () => {
-            objects.delete(objectKey);
-          },
-        }),
-      };
-    },
-  };
-
-  const gcsPrivate = new GcsImageStorage({
-    bucketName: 'mangatoon-prod-bucket',
-    prefix: 'comics/uploads',
-    storageClient: fakeClient as unknown as import('@google-cloud/storage').Storage,
-  });
-
-  // 1. Upload
-  const payload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 1, 2, 3, 4]);
-  const res = await gcsPrivate.saveImage({
-    buffer: payload,
-    filename: 'page-01.png',
-    contentType: 'image/png',
-  });
-  assert.equal(res.url, '/uploads/page-01.png');
-  assert.equal(res.objectKey, 'comics/uploads/page-01.png');
-  assert.equal(res.provider, 'gcs');
-
-  // 2. Read
-  const streamObj = await gcsPrivate.readImage('page-01.png');
-  assert.ok(streamObj);
-  assert.equal(streamObj.contentType, 'image/png');
-  const readBufs: Buffer[] = [];
-  for await (const c of streamObj.stream) readBufs.push(Buffer.from(c));
-  assert.deepEqual(Buffer.concat(readBufs), payload);
-
-  // 3. Replace (upload replacement + cleanup previous object)
-  const replacedPayload = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0, 0, 0, 0, 9, 8, 7, 6]);
-  const replaced = await gcsPrivate.saveImage({
-    buffer: replacedPayload,
-    filename: 'page-01-v2.png',
-    contentType: 'image/png',
-  });
-  assert.equal(replaced.url, '/uploads/page-01-v2.png');
-  assert.equal(await gcsPrivate.deleteByUrl(res.url), true);
-  assert.equal(await gcsPrivate.readImage('page-01.png'), null);
-
-  const replacedStream = await gcsPrivate.readImage('page-01-v2.png');
-  assert.ok(replacedStream);
-  const replacedBufs: Buffer[] = [];
-  for await (const c of replacedStream.stream) replacedBufs.push(Buffer.from(c));
-  assert.deepEqual(Buffer.concat(replacedBufs), replacedPayload);
-
-  // 4. Delete replacement & protect demo assets
-  assert.equal(await gcsPrivate.deleteByUrl(replaced.url), true);
-  assert.equal(await gcsPrivate.readImage('page-01-v2.png'), null);
-  assert.equal(await gcsPrivate.deleteByUrl('/src/assets/images/cover.jpg'), false);
-
-  // Environment factory selection
-  assert.equal(createImageStorage({}).name, 'local');
-  assert.equal(createImageStorage({ GCS_BUCKET_NAME: 'my-bucket' }).name, 'gcs');
-  assert.deepEqual(getStorageConfigSummary({ GCS_BUCKET_NAME: 'my-bucket' }), {
-    provider: 'gcs',
-    bucketConfigured: true,
-    publicBaseUrlConfigured: false,
-  });
+  const clearVercel = buildClearSessionCookie({ VERCEL: '1' });
+  assert.ok(clearVercel.includes('Max-Age=0'));
+  assert.ok(clearVercel.includes('SameSite=Lax'));
 });

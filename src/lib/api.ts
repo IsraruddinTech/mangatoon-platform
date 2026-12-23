@@ -1,5 +1,3 @@
-import { auth } from './firebase';
-
 // In-memory Bearer token store (never written to localStorage/sessionStorage)
 let sessionToken: string | null = null;
 
@@ -9,22 +7,6 @@ export function setSessionToken(token: string | null): void {
 
 export function getSessionToken(): string | null {
   return sessionToken;
-}
-
-async function resolveAuthHeader(): Promise<string | null> {
-  if (sessionToken) {
-    return `Bearer ${sessionToken}`;
-  }
-  const fbUser = auth.currentUser;
-  if (fbUser) {
-    try {
-      const idToken = await fbUser.getIdToken();
-      return `Bearer ${idToken}`;
-    } catch {
-      return null;
-    }
-  }
-  return null;
 }
 
 export class ApiError extends Error {
@@ -41,9 +23,8 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const headers = new Headers(options.headers);
   headers.set('X-Requested-With', 'XMLHttpRequest');
-  const authHeader = await resolveAuthHeader();
-  if (authHeader && !headers.has('Authorization')) {
-    headers.set('Authorization', authHeader);
+  if (sessionToken && !headers.has('Authorization')) {
+    headers.set('Authorization', `Bearer ${sessionToken}`);
   }
   if (
     options.body &&

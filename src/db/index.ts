@@ -2,33 +2,41 @@ import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import { Pool } from 'pg';
 import * as schema from './schema.ts';
-import { isDatabaseConfiguredFromEnv, isStrictDatabaseRequired } from '../utils/dbGuard.ts';
+import {
+  isDatabaseConfiguredFromEnv,
+  isStrictDatabaseRequired,
+  resolveDatabaseUrl,
+  shouldUsePostgresSsl,
+} from '../utils/dbGuard.ts';
 
 declare global {
   var _postgresPool: Pool | undefined;
 }
 
+export const databaseUrl = resolveDatabaseUrl(process.env);
 export const isDatabaseConfigured = isDatabaseConfiguredFromEnv(process.env);
 export const strictDatabaseRequired = isStrictDatabaseRequired(process.env);
 
 export const createPool = () => {
-  if (!isDatabaseConfigured) {
+  if (!isDatabaseConfigured || !databaseUrl) {
     return null;
   }
   if (!global._postgresPool) {
-    const useSsl = (process.env['SQL_SSL'] || '').trim().toLowerCase() === 'true';
+    const isServerless = (process.env['VERCEL'] || '').trim() === '1';
+    const useSsl = shouldUsePostgresSsl(databaseUrl);
+
     global._postgresPool = new Pool({
-      host: process.env['SQL_HOST'],
-      user: process.env['SQL_USER'],
-      password: process.env['SQL_PASSWORD'],
-      database: process.env['SQL_DB_NAME'],
+      connectionString: databaseUrl,
       ssl: useSsl ? { rejectUnauthorized: true } : false,
-      max: 10,
+      // Keep pool small in Vercel serverless functions so concurrent warm containers
+      // stay well within Neon pooled connection limits.
+      max: isServerless ? 3 : 10,
+      idleTimeoutMillis: 15000,
       connectionTimeoutMillis: 15000,
     });
 
     global._postgresPool.on('error', (err) => {
-      console.error('Unexpected error on idle SQL pool client:', err.message);
+      console.error('Unexpected error on idle Neon PostgreSQL pool client:', err.message);
     });
   }
   return global._postgresPool;
@@ -42,11 +50,11 @@ if (pool) {
   db = drizzle(pool, { schema });
 } else if (strictDatabaseRequired) {
   throw new Error(
-    '[MangaToon] FATAL: SQL_HOST, SQL_DB_NAME, and SQL_USER must be configured in staging/production. Mock API fallback is disabled.',
+    '[MangaToon] FATAL: DATABASE_URL (Neon PostgreSQL) must be configured in preview/staging/production. Mock API fallback is disabled.',
   );
 } else {
   console.warn(
-    '[MangaToon] Database not configured in development mode — using isolated mock API store.',
+    '[MangaToon] DATABASE_URL not configured in development mode — using isolated mock API store.',
   );
   const noOp = {
     findMany: async () => [],

@@ -15,6 +15,8 @@ export interface Genre {
   slug: string;
   description?: string | null;
   mangaCount?: number;
+  featuredCoverUrl?: string | null;
+  featuredTitle?: string | null;
 }
 
 export interface ChapterSummary {

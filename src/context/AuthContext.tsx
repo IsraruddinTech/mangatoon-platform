@@ -1,23 +1,38 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
-import { onAuthStateChanged } from 'firebase/auth';
-import { auth, signInWithGoogle, signOutFirebase } from '../lib/firebase';
-import { apiRequest, getSessionToken, setSessionToken } from '../lib/api';
+import { apiRequest, setSessionToken } from '../lib/api';
 import type { AuthUser } from '../types/comic';
 
 interface AuthContextValue {
   user: AuthUser | null;
   loading: boolean;
   hasAdmin: boolean;
-  requiresPasscode: boolean;
+  requiresSetupToken: boolean;
+  smtpConfigured: boolean;
   login: (email: string, password: string) => Promise<AuthUser>;
-  register: (name: string, email: string, password: string) => Promise<AuthUser>;
+  register: (
+    name: string,
+    email: string,
+    password: string,
+    confirmPassword: string,
+  ) => Promise<AuthUser>;
   setupAdmin: (payload: {
     name: string;
     email: string;
     password: string;
-    passcode?: string;
+    confirmPassword: string;
+    setupToken?: string;
   }) => Promise<AuthUser>;
-  loginWithGoogle: () => Promise<AuthUser>;
+  changePassword: (payload: {
+    currentPassword: string;
+    newPassword: string;
+    confirmPassword: string;
+  }) => Promise<string>;
+  forgotPassword: (email: string) => Promise<{ smtpConfigured: boolean; message: string }>;
+  resetPassword: (payload: {
+    token: string;
+    password: string;
+    confirmPassword: string;
+  }) => Promise<string>;
   logout: () => Promise<void>;
   refreshAuthStatus: () => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -29,15 +44,19 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [loading, setLoading] = useState(true);
   const [hasAdmin, setHasAdmin] = useState(true);
-  const [requiresPasscode, setRequiresPasscode] = useState(false);
+  const [requiresSetupToken, setRequiresSetupToken] = useState(false);
+  const [smtpConfigured, setSmtpConfigured] = useState(false);
 
   const refreshAuthStatus = useCallback(async () => {
     try {
-      const status = await apiRequest<{ hasAdmin: boolean; requiresPasscode: boolean }>(
-        '/api/auth/status',
-      );
+      const status = await apiRequest<{
+        hasAdmin: boolean;
+        requiresSetupToken: boolean;
+        smtpConfigured: boolean;
+      }>('/api/auth/status');
       setHasAdmin(status.hasAdmin);
-      setRequiresPasscode(status.requiresPasscode);
+      setRequiresSetupToken(status.requiresSetupToken);
+      setSmtpConfigured(Boolean(status.smtpConfigured));
     } catch {
       // Ignore transient status fetch failure
     }
@@ -45,9 +64,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const refreshUser = useCallback(async () => {
     try {
-      const res = await apiRequest<{ user: AuthUser | null }>('/api/auth/session');
+      const res = await apiRequest<{ user: AuthUser | null; token?: string | null }>(
+        '/api/auth/session',
+      );
       if (res.user) {
+        if (res.token) setSessionToken(res.token);
         setUser(res.user);
+      } else {
+        setSessionToken(null);
+        setUser(null);
       }
     } catch {
       // Ignore transient session fetch failure
@@ -66,38 +91,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         if (active && res.user) {
           if (res.token) setSessionToken(res.token);
           setUser(res.user);
-          setLoading(false);
-          return;
         }
       } catch {
         // Ignore transient network error
+      } finally {
+        if (active) setLoading(false);
       }
-      if (active) setLoading(false);
     };
 
     restoreSession();
 
-    const unsubscribe = onAuthStateChanged(auth, async (fbUser) => {
-      if (getSessionToken()) {
-        if (active) setLoading(false);
-        return;
-      }
-      if (fbUser) {
-        try {
-          const data = await apiRequest<{ user: AuthUser }>('/api/auth/firebase-sync', {
-            method: 'POST',
-          });
-          if (active) setUser(data.user);
-        } catch {
-          if (active) setUser(null);
-        }
-      }
-      if (active) setLoading(false);
-    });
-
     return () => {
       active = false;
-      unsubscribe();
     };
   }, [refreshAuthStatus]);
 
@@ -111,18 +116,27 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return data.user;
   }, []);
 
-  const register = useCallback(async (name: string, email: string, password: string) => {
-    const data = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify({ name, email, password }),
-    });
-    setSessionToken(data.token);
-    setUser(data.user);
-    return data.user;
-  }, []);
+  const register = useCallback(
+    async (name: string, email: string, password: string, confirmPassword: string) => {
+      const data = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/register', {
+        method: 'POST',
+        body: JSON.stringify({ name, email, password, confirmPassword }),
+      });
+      setSessionToken(data.token);
+      setUser(data.user);
+      return data.user;
+    },
+    [],
+  );
 
   const setupAdmin = useCallback(
-    async (payload: { name: string; email: string; password: string; passcode?: string }) => {
+    async (payload: {
+      name: string;
+      email: string;
+      password: string;
+      confirmPassword: string;
+      setupToken?: string;
+    }) => {
       const data = await apiRequest<{ token: string; user: AuthUser }>('/api/auth/admin-setup', {
         method: 'POST',
         body: JSON.stringify(payload),
@@ -130,21 +144,55 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setSessionToken(data.token);
       setUser(data.user);
       setHasAdmin(true);
+      setRequiresSetupToken(false);
       return data.user;
     },
     [],
   );
 
-  const loginWithGoogle = useCallback(async () => {
-    setSessionToken(null);
-    await signInWithGoogle();
-    const data = await apiRequest<{ user: AuthUser }>('/api/auth/firebase-sync', {
-      method: 'POST',
-    });
-    setUser(data.user);
-    await refreshAuthStatus();
-    return data.user;
-  }, [refreshAuthStatus]);
+  const changePassword = useCallback(
+    async (payload: {
+      currentPassword: string;
+      newPassword: string;
+      confirmPassword: string;
+    }) => {
+      const data = await apiRequest<{ message: string; token: string; user: AuthUser }>(
+        '/api/auth/change-password',
+        {
+          method: 'POST',
+          body: JSON.stringify(payload),
+        },
+      );
+      setSessionToken(data.token);
+      setUser(data.user);
+      return data.message;
+    },
+    [],
+  );
+
+  const forgotPassword = useCallback(async (email: string) => {
+    const data = await apiRequest<{ smtpConfigured: boolean; message: string }>(
+      '/api/auth/forgot-password',
+      {
+        method: 'POST',
+        body: JSON.stringify({ email }),
+      },
+    );
+    return data;
+  }, []);
+
+  const resetPassword = useCallback(
+    async (payload: { token: string; password: string; confirmPassword: string }) => {
+      const data = await apiRequest<{ message: string }>('/api/auth/reset-password', {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      });
+      setSessionToken(null);
+      setUser(null);
+      return data.message;
+    },
+    [],
+  );
 
   const logout = useCallback(async () => {
     try {
@@ -154,9 +202,6 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     setSessionToken(null);
     setUser(null);
-    if (auth.currentUser) {
-      await signOutFirebase();
-    }
   }, []);
 
   return (
@@ -165,11 +210,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         user,
         loading,
         hasAdmin,
-        requiresPasscode,
+        requiresSetupToken,
+        smtpConfigured,
         login,
         register,
         setupAdmin,
-        loginWithGoogle,
+        changePassword,
+        forgotPassword,
+        resetPassword,
         logout,
         refreshAuthStatus,
         refreshUser,

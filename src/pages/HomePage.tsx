@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { ArrowRight, BookOpen, Clock, Eye, Star } from 'lucide-react';
 import { ComicCard } from '../components/ComicCard';
 import { CoverImage } from '../components/CoverImage';
+import { GenreDiscoverySection } from '../components/GenreDiscoverySection';
 import { useAuth } from '../context/AuthContext';
 import { apiRequest } from '../lib/api';
 import type { Comic, Genre, ReadingHistoryItem, ReadingProgressItem } from '../types/comic';
@@ -18,6 +19,7 @@ interface HomeData {
   continueReading?: ReadingProgressItem[];
   recentlyRead?: ReadingHistoryItem[];
   personalized?: Comic[];
+  totalComics?: number;
   genres: Genre[];
 }
 
@@ -526,34 +528,12 @@ export function HomePage({ onNavigate }: HomePageProps) {
       </section>
 
       {/* GENRE DIRECTORY */}
-      <section id="genres" aria-labelledby="heading-genres" className="space-y-6 scroll-mt-24">
-        <div className="border-b border-white/[0.08] pb-3.5">
-          <h2 id="heading-genres" className="font-display text-2xl font-bold text-white">
-            Daftar Genre Komik
-          </h2>
-          <p className="mt-1 text-sm text-[#9EA4B4]">
-            Pilih genre favorit untuk menyaring seluruh koleksi di halaman Explore.
-          </p>
-        </div>
-
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3.5">
-          {data.genres.map((genre) => (
-            <button
-              key={genre.id}
-              type="button"
-              onClick={() => onNavigate(`/explore?genre=${encodeURIComponent(genre.slug)}`)}
-              className="group flex flex-col justify-between rounded-lg border border-white/[0.08] bg-[#13151C] p-4 text-left hover:border-[#E11D48]/60 hover:bg-[#171A24] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E11D48]"
-            >
-              <span className="text-sm font-semibold text-white group-hover:text-[#E11D48] transition-colors">
-                {genre.name}
-              </span>
-              <span className="mt-2 text-xs text-[#9EA4B4] font-mono-num">
-                {genre.mangaCount ?? 0} judul
-              </span>
-            </button>
-          ))}
-        </div>
-      </section>
+      <GenreDiscoverySection
+        id="genres"
+        genres={data.genres}
+        totalComics={data.totalComics}
+        onNavigate={onNavigate}
+      />
     </main>
   );
 }

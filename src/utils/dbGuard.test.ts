@@ -5,23 +5,28 @@ import {
   isStrictDatabaseRequired,
   resolveAppEnvironment,
   resolveDataMode,
+  resolveDatabaseUrl,
+  resolveMigrationDatabaseUrl,
+  shouldUsePostgresSsl,
 } from './dbGuard.ts';
 
-test('resolveAppEnvironment distinguishes development, staging, and production', () => {
+test('resolveAppEnvironment distinguishes development, staging/preview, and production including Vercel env', () => {
   assert.equal(resolveAppEnvironment({ NODE_ENV: 'development' }), 'development');
   assert.equal(resolveAppEnvironment({ APP_ENV: 'staging', NODE_ENV: 'production' }), 'staging');
+  assert.equal(resolveAppEnvironment({ VERCEL_ENV: 'preview', NODE_ENV: 'production' }), 'staging');
+  assert.equal(resolveAppEnvironment({ VERCEL_ENV: 'production', NODE_ENV: 'development' }), 'production');
   assert.equal(resolveAppEnvironment({ NODE_ENV: 'production' }), 'production');
   assert.equal(resolveAppEnvironment({ APP_ENV: 'prod' }), 'production');
 });
 
-test('staging and production NEVER allow silent mockApi fallback', () => {
+test('Vercel, staging, preview, and production NEVER allow silent mockApi fallback', () => {
+  const vercelPreview = resolveDataMode({ VERCEL: '1', VERCEL_ENV: 'preview' });
+  assert.equal(vercelPreview.strictDatabaseRequired, true);
+  assert.equal(vercelPreview.allowMockFallback, false);
+
   const staging = resolveDataMode({ APP_ENV: 'staging', NODE_ENV: 'production' });
   assert.equal(staging.strictDatabaseRequired, true);
   assert.equal(staging.allowMockFallback, false);
-
-  const prod = resolveDataMode({ NODE_ENV: 'production' });
-  assert.equal(prod.strictDatabaseRequired, true);
-  assert.equal(prod.allowMockFallback, false);
 
   const prodWithOverrideAttempt = resolveDataMode({
     NODE_ENV: 'production',
@@ -31,7 +36,7 @@ test('staging and production NEVER allow silent mockApi fallback', () => {
   assert.equal(prodWithOverrideAttempt.allowMockFallback, false);
 });
 
-test('development allows mock fallback only when DB is absent and not disabled', () => {
+test('development allows mock fallback only when DATABASE_URL is absent and not disabled', () => {
   const devNoDb = resolveDataMode({ NODE_ENV: 'development' });
   assert.equal(devNoDb.strictDatabaseRequired, false);
   assert.equal(devNoDb.allowMockFallback, true);
@@ -44,11 +49,31 @@ test('development allows mock fallback only when DB is absent and not disabled',
   assert.equal(devNoMock.allowMockFallback, false);
 });
 
-test('isDatabaseConfiguredFromEnv requires SQL_HOST, SQL_DB_NAME, and SQL_USER', () => {
-  assert.equal(isDatabaseConfiguredFromEnv({ SQL_HOST: 'x', SQL_DB_NAME: 'y' }), false);
+test('resolveDatabaseUrl and resolveMigrationDatabaseUrl prefer Neon env vars cleanly', () => {
+  assert.equal(resolveDatabaseUrl({}), '');
   assert.equal(
-    isDatabaseConfiguredFromEnv({ SQL_HOST: 'x', SQL_DB_NAME: 'y', SQL_USER: 'z' }),
-    true,
+    resolveDatabaseUrl({ DATABASE_URL: 'postgres://pooler.neon.tech/db?sslmode=require' }),
+    'postgres://pooler.neon.tech/db?sslmode=require',
   );
-  assert.equal(isStrictDatabaseRequired({ APP_ENV: 'staging' }), true);
+  assert.equal(
+    resolveDatabaseUrl({ POSTGRES_URL: 'postgres://alias.neon.tech/db' }),
+    'postgres://alias.neon.tech/db',
+  );
+  assert.equal(
+    resolveMigrationDatabaseUrl({
+      DATABASE_URL: 'postgres://pooler.neon.tech/db',
+      DATABASE_URL_UNPOOLED: 'postgres://direct.neon.tech/db',
+    }),
+    'postgres://direct.neon.tech/db',
+  );
+  assert.equal(isDatabaseConfiguredFromEnv({ DATABASE_URL: 'postgres://pooler.neon.tech/db' }), true);
+  assert.equal(isDatabaseConfiguredFromEnv({}), false);
+  assert.equal(isStrictDatabaseRequired({ VERCEL: '1' }), true);
+});
+
+test('shouldUsePostgresSsl enforces TLS for Neon/remote hosts and respects localhost/disable', () => {
+  assert.equal(shouldUsePostgresSsl('postgres://user:pass@ep-demo.neon.tech/neondb?sslmode=require'), true);
+  assert.equal(shouldUsePostgresSsl('postgres://user:pass@ep-demo.neon.tech/neondb'), true);
+  assert.equal(shouldUsePostgresSsl('postgres://user:pass@localhost:5432/neondb'), false);
+  assert.equal(shouldUsePostgresSsl('postgres://user:pass@ep-demo.neon.tech/neondb?sslmode=disable'), false);
 });

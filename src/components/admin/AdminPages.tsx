@@ -6,7 +6,6 @@ import {
   Plus,
   RefreshCw,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import { useToast } from '../../context/ToastContext';
@@ -26,12 +25,13 @@ export function AdminPages({ initialMangaId, initialChapterId }: AdminPagesProps
   const [selectedChapterId, setSelectedChapterId] = useState<number>(initialChapterId ?? 0);
   const [pages, setPages] = useState<ChapterPage[]>([]);
   const [loading, setLoading] = useState(true);
-  const [uploading, setUploading] = useState(false);
   const [reordering, setReordering] = useState(false);
 
   const [newPageUrl, setNewPageUrl] = useState('');
   const [newPageCaption, setNewPageCaption] = useState('');
   const [previewPage, setPreviewPage] = useState<ChapterPage | null>(null);
+  const [editingPage, setEditingPage] = useState<ChapterPage | null>(null);
+  const [editPageUrl, setEditPageUrl] = useState('');
 
   useEffect(() => {
     apiRequest<{ items: Comic[] }>('/api/admin/mangas')
@@ -87,30 +87,6 @@ export function AdminPages({ initialMangaId, initialChapterId }: AdminPagesProps
     loadPages(selectedChapterId);
   }, [selectedChapterId, loadPages]);
 
-  const handleMultiUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const files = e.target.files;
-    if (!files || files.length === 0 || !selectedChapterId) return;
-    setUploading(true);
-    try {
-      const fd = new FormData();
-      Array.from(files).forEach((file) => fd.append('images', file));
-      const res = await apiRequest<{ pages: ChapterPage[] }>(
-        `/api/admin/chapters/${selectedChapterId}/pages/upload`,
-        {
-          method: 'POST',
-          body: fd,
-        },
-      );
-      showToast(`${res.pages.length} halaman gambar berhasil diunggah.`, 'success');
-      await loadPages(selectedChapterId);
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal mengunggah gambar.', 'error');
-    } finally {
-      setUploading(false);
-      e.target.value = '';
-    }
-  };
-
   const handleAddByUrl = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!selectedChapterId || !newPageUrl.trim()) return;
@@ -157,26 +133,25 @@ export function AdminPages({ initialMangaId, initialChapterId }: AdminPagesProps
     }
   };
 
-  const handleReplaceImage = async (pageId: number, e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
+  const handleOpenReplaceModal = (page: ChapterPage) => {
+    setEditingPage(page);
+    setEditPageUrl(page.imageUrl);
+  };
+
+  const handleReplaceImageUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingPage || !editPageUrl.trim()) return;
     try {
-      const fd = new FormData();
-      fd.append('image', file);
-      const uploaded = await apiRequest<{ url: string }>('/api/admin/upload', {
-        method: 'POST',
-        body: fd,
-      });
-      await apiRequest(`/api/admin/pages/${pageId}`, {
+      await apiRequest(`/api/admin/pages/${editingPage.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ imageUrl: uploaded.url }),
+        body: JSON.stringify({ imageUrl: editPageUrl.trim() }),
       });
-      showToast('Gambar halaman berhasil diganti.', 'success');
+      showToast('URL gambar halaman berhasil diperbarui.', 'success');
+      setEditingPage(null);
+      setEditPageUrl('');
       await loadPages(selectedChapterId);
     } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal mengganti gambar.', 'error');
-    } finally {
-      e.target.value = '';
+      showToast(err instanceof Error ? err.message : 'Gagal memperbarui URL gambar.', 'error');
     }
   };
 
@@ -246,55 +221,46 @@ export function AdminPages({ initialMangaId, initialChapterId }: AdminPagesProps
         </div>
       </div>
 
-      {/* Upload & URL Add Bar */}
+      {/* External URL Add Bar */}
       {selectedChapterId > 0 && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 rounded-lg border border-white/[0.08] bg-[#13151C] p-5">
-          <div className="lg:col-span-5 flex flex-col justify-between gap-2">
-            <span className="text-xs font-medium text-zinc-300">
-              Unggah Multi-Gambar (PNG/JPG/WEBP, maks 5MB/file)
+        <form
+          onSubmit={handleAddByUrl}
+          className="rounded-lg border border-white/[0.08] bg-[#13151C] p-5 space-y-3"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+            <span className="text-xs font-medium text-zinc-200">
+              Tambah Halaman Chapter via URL Gambar Eksternal (HTTPS)
             </span>
-            <label className="inline-flex cursor-pointer items-center justify-center gap-2 rounded-lg bg-[#E11D48] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#BE123C] transition-colors">
-              <Upload className="h-4 w-4" aria-hidden="true" />
-              {uploading ? 'Mengunggah gambar...' : 'Pilih & Unggah Halaman Gambar'}
-              <input
-                type="file"
-                multiple
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                onChange={handleMultiUpload}
-                className="sr-only"
-              />
-            </label>
+            <span className="text-[11px] text-zinc-400">
+              File binary tidak disimpan di filesystem Vercel atau PostgreSQL.
+            </span>
           </div>
-
-          <form onSubmit={handleAddByUrl} className="lg:col-span-7 flex flex-col justify-between gap-2">
-            <span className="text-xs font-medium text-zinc-300">Atau Tambah Halaman via URL</span>
-            <div className="flex flex-col sm:flex-row gap-2">
-              <input
-                type="text"
-                value={newPageUrl}
-                onChange={(e) => setNewPageUrl(e.target.value)}
-                placeholder="URL gambar (/uploads/... atau https://...)"
-                aria-label="URL gambar halaman"
-                className="flex-1 rounded-lg border border-white/[0.1] bg-[#0D0F15] px-3 py-2 text-sm text-white focus:border-[#E11D48] focus:outline-none"
-              />
-              <input
-                type="text"
-                value={newPageCaption}
-                onChange={(e) => setNewPageCaption(e.target.value)}
-                placeholder="Keterangan (opsional)"
-                aria-label="Keterangan halaman"
-                className="sm:w-44 rounded-lg border border-white/[0.1] bg-[#0D0F15] px-3 py-2 text-sm text-white focus:border-[#E11D48] focus:outline-none"
-              />
-              <button
-                type="submit"
-                className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/15 bg-[#191D28] px-4 py-2 text-sm font-semibold text-white hover:bg-[#232838] whitespace-nowrap"
-              >
-                <Plus className="h-4 w-4" aria-hidden="true" />
-                Tambah
-              </button>
-            </div>
-          </form>
-        </div>
+          <div className="flex flex-col sm:flex-row gap-2">
+            <input
+              type="text"
+              value={newPageUrl}
+              onChange={(e) => setNewPageUrl(e.target.value)}
+              placeholder="https://cdn.example.com/chapter-1/page-1.webp"
+              aria-label="URL gambar halaman"
+              className="flex-1 rounded-lg border border-white/[0.1] bg-[#0D0F15] px-3 py-2 text-sm text-white placeholder:text-zinc-500 focus:border-[#E11D48] focus:outline-none"
+            />
+            <input
+              type="text"
+              value={newPageCaption}
+              onChange={(e) => setNewPageCaption(e.target.value)}
+              placeholder="Keterangan (opsional)"
+              aria-label="Keterangan halaman"
+              className="sm:w-48 rounded-lg border border-white/[0.1] bg-[#0D0F15] px-3 py-2 text-sm text-white placeholder:text-zinc-500 focus:border-[#E11D48] focus:outline-none"
+            />
+            <button
+              type="submit"
+              className="inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#E11D48] px-4 py-2 text-sm font-semibold text-white hover:bg-[#BE123C] whitespace-nowrap"
+            >
+              <Plus className="h-4 w-4" aria-hidden="true" />
+              Tambah Halaman
+            </button>
+          </div>
+        </form>
       )}
 
       {/* Pages Grid */}
@@ -361,18 +327,15 @@ export function AdminPages({ initialMangaId, initialChapterId }: AdminPagesProps
                   </div>
 
                   <div className="inline-flex items-center gap-1">
-                    <label
-                      title="Ganti gambar halaman"
-                      className="cursor-pointer rounded border border-white/[0.1] p-1.5 text-zinc-300 hover:bg-white/[0.06] hover:text-white"
+                    <button
+                      type="button"
+                      title="Ganti URL gambar halaman"
+                      onClick={() => handleOpenReplaceModal(page)}
+                      aria-label={`Ganti URL halaman ${page.pageNumber}`}
+                      className="rounded border border-white/[0.1] p-1.5 text-zinc-300 hover:bg-white/[0.06] hover:text-white"
                     >
-                      <RefreshCw className="h-3.5 w-3.5" />
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp,image/gif"
-                        onChange={(e) => handleReplaceImage(page.id, e)}
-                        className="sr-only"
-                      />
-                    </label>
+                      <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => handleDelete(page)}
@@ -420,6 +383,64 @@ export function AdminPages({ initialMangaId, initialChapterId }: AdminPagesProps
               />
             </div>
           </div>
+        </div>
+      )}
+
+      {/* Replace Page URL Modal */}
+      {editingPage && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Ganti URL halaman ${editingPage.pageNumber}`}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
+        >
+          <form
+            onSubmit={handleReplaceImageUrl}
+            className="w-full max-w-md rounded-xl border border-white/[0.12] bg-[#13151C] p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-base font-bold text-white">
+                Ganti URL Halaman {editingPage.pageNumber}
+              </h2>
+              <button
+                type="button"
+                onClick={() => setEditingPage(null)}
+                aria-label="Tutup dialog"
+                className="rounded p-1 text-zinc-400 hover:text-white"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+            <div className="space-y-1.5">
+              <label htmlFor="edit-page-url" className="block text-xs font-medium text-zinc-300">
+                URL Gambar Baru (HTTPS)
+              </label>
+              <input
+                id="edit-page-url"
+                type="text"
+                required
+                value={editPageUrl}
+                onChange={(e) => setEditPageUrl(e.target.value)}
+                placeholder="https://..."
+                className="w-full rounded-lg border border-white/[0.1] bg-[#0D0F15] px-3 py-2 text-sm text-white focus:border-[#E11D48] focus:outline-none"
+              />
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingPage(null)}
+                className="rounded-lg border border-white/[0.12] px-4 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/[0.06]"
+              >
+                Batal
+              </button>
+              <button
+                type="submit"
+                className="rounded-lg bg-[#E11D48] px-4 py-2 text-xs font-semibold text-white hover:bg-[#BE123C]"
+              >
+                Simpan URL
+              </button>
+            </div>
+          </form>
         </div>
       )}
     </div>

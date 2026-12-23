@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { Search, UserCheck, UserX } from 'lucide-react';
+import { Eye, EyeOff, KeyRound, Search, UserCheck, UserX, X } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
 import { useToast } from '../../context/ToastContext';
 import { apiRequest } from '../../lib/api';
+import { validatePassword } from '../../utils/validation';
 import type { AdminUserItem } from '../../types/comic';
 
 function formatDate(iso: string): string {
@@ -22,6 +23,12 @@ export function AdminUsers() {
   const [query, setQuery] = useState('');
   const [loading, setLoading] = useState(true);
   const [busyId, setBusyId] = useState<number | null>(null);
+
+  const [resetTarget, setResetTarget] = useState<AdminUserItem | null>(null);
+  const [newPassword, setNewPassword] = useState('');
+  const [showNewPassword, setShowNewPassword] = useState(false);
+  const [resetError, setResetError] = useState<string | null>(null);
+  const [resetSubmitting, setResetSubmitting] = useState(false);
 
   const loadUsers = useCallback(
     async (search = '') => {
@@ -73,14 +80,51 @@ export function AdminUsers() {
     }
   };
 
+  const openResetModal = (target: AdminUserItem) => {
+    setResetTarget(target);
+    setNewPassword('');
+    setShowNewPassword(false);
+    setResetError(null);
+  };
+
+  const handleAdminResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+    setResetError(null);
+
+    const check = validatePassword(newPassword);
+    if (!check.valid) {
+      setResetError(check.message ?? 'Password baru tidak memenuhi syarat.');
+      return;
+    }
+
+    setResetSubmitting(true);
+    try {
+      const res = await apiRequest<{ message: string }>(
+        `/api/admin/users/${resetTarget.id}/reset-password`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ newPassword }),
+        },
+      );
+      showToast(res.message, 'success');
+      setResetTarget(null);
+      setNewPassword('');
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : 'Gagal mengatur ulang password.');
+    } finally {
+      setResetSubmitting(false);
+    }
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl font-bold text-white">Manajemen Pengguna</h1>
           <p className="mt-1 text-sm text-[#9EA4B4]">
-            Pantau akun terdaftar, tanggal registrasi, dan status aktif. Password pengguna
-            terenkripsi dan tidak pernah ditampilkan.
+            Pantau akun terdaftar, kelola status aktif, dan bantu reset password pengguna bila
+            dibutuhkan. Password selalu terenkripsi dan tidak pernah ditampilkan.
           </p>
         </div>
 
@@ -161,24 +205,37 @@ export function AdminUsers() {
                         {formatDate(u.createdAt)}
                       </td>
                       <td className="px-5 py-3.5 text-right">
-                        <button
-                          type="button"
-                          disabled={busyId === u.id || isSelf}
-                          onClick={() => handleToggleStatus(u)}
-                          className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.12] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap"
-                        >
-                          {u.isActive ? (
-                            <>
-                              <UserX className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
-                              Nonaktifkan
-                            </>
-                          ) : (
-                            <>
-                              <UserCheck className="h-3.5 w-3.5 text-emerald-400" aria-hidden="true" />
-                              Aktifkan
-                            </>
-                          )}
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => openResetModal(u)}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.12] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/[0.06] whitespace-nowrap"
+                          >
+                            <KeyRound className="h-3.5 w-3.5 text-amber-400" aria-hidden="true" />
+                            Reset Password
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busyId === u.id || isSelf}
+                            onClick={() => handleToggleStatus(u)}
+                            className="inline-flex items-center gap-1.5 rounded-md border border-white/[0.12] px-3 py-1.5 text-xs font-medium text-zinc-200 hover:bg-white/[0.06] disabled:opacity-35 disabled:cursor-not-allowed whitespace-nowrap"
+                          >
+                            {u.isActive ? (
+                              <>
+                                <UserX className="h-3.5 w-3.5 text-rose-400" aria-hidden="true" />
+                                Nonaktifkan
+                              </>
+                            ) : (
+                              <>
+                                <UserCheck
+                                  className="h-3.5 w-3.5 text-emerald-400"
+                                  aria-hidden="true"
+                                />
+                                Aktifkan
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </td>
                     </tr>
                   );
@@ -188,6 +245,101 @@ export function AdminUsers() {
           </table>
         </div>
       </div>
+
+      {resetTarget && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="reset-modal-title"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4"
+        >
+          <div className="w-full max-w-md rounded-xl border border-white/[0.1] bg-[#13151C] p-6 space-y-4">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 id="reset-modal-title" className="font-display text-lg font-bold text-white">
+                  Reset Password Pengguna
+                </h2>
+                <p className="mt-0.5 text-xs text-[#9EA4B4]">
+                  {resetTarget.name} ({resetTarget.email})
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setResetTarget(null)}
+                aria-label="Tutup dialog"
+                className="rounded p-1 text-zinc-400 hover:text-white"
+              >
+                <X className="h-4 w-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <p className="text-xs text-zinc-300 leading-relaxed">
+              Password baru akan langsung di-hash dan seluruh sesi login lama pengguna akan
+              dikeluarkan.
+            </p>
+
+            {resetError && (
+              <div
+                role="alert"
+                className="rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+              >
+                {resetError}
+              </div>
+            )}
+
+            <form onSubmit={handleAdminResetPassword} className="space-y-4">
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="admin-reset-pwd"
+                  className="block text-xs font-medium text-zinc-300"
+                >
+                  Password Baru
+                </label>
+                <div className="relative">
+                  <input
+                    id="admin-reset-pwd"
+                    type={showNewPassword ? 'text' : 'password'}
+                    required
+                    value={newPassword}
+                    onChange={(e) => setNewPassword(e.target.value)}
+                    placeholder="Minimal 8 karakter (huruf & angka)"
+                    className="w-full rounded-lg border border-white/[0.1] bg-[#0D0F15] py-2.5 pl-3.5 pr-10 text-sm text-white placeholder:text-zinc-500 focus:border-[#E11D48] focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowNewPassword((p) => !p)}
+                    aria-label={showNewPassword ? 'Sembunyikan password' : 'Tampilkan password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-1 text-zinc-400 hover:text-white"
+                  >
+                    {showNewPassword ? (
+                      <EyeOff className="h-4 w-4" aria-hidden="true" />
+                    ) : (
+                      <Eye className="h-4 w-4" aria-hidden="true" />
+                    )}
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setResetTarget(null)}
+                  className="rounded-lg border border-white/[0.12] px-4 py-2 text-xs font-semibold text-zinc-200 hover:bg-white/[0.06]"
+                >
+                  Batal
+                </button>
+                <button
+                  type="submit"
+                  disabled={resetSubmitting}
+                  className="rounded-lg bg-[#E11D48] px-4 py-2 text-xs font-semibold text-white hover:bg-[#BE123C] disabled:opacity-50"
+                >
+                  {resetSubmitting ? 'Menyimpan...' : 'Simpan Password Baru'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

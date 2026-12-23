@@ -1,9 +1,8 @@
 import type { NextFunction, Request, Response } from 'express';
-import { eq } from 'drizzle-orm';
+import { and, eq, gt, isNull } from 'drizzle-orm';
 import { db } from '../db/index.ts';
-import { users } from '../db/schema.ts';
-import { adminAuth } from '../lib/firebase-admin.ts';
-import { verifySessionToken } from '../utils/crypto.ts';
+import { userSessions, users } from '../db/schema.ts';
+import { hashOpaqueToken } from '../utils/crypto.ts';
 
 export interface SafeAuthUser {
   id: number;
@@ -11,99 +10,76 @@ export interface SafeAuthUser {
   name: string;
   email: string;
   role: 'USER' | 'ADMIN';
+  avatarUrl?: string | null;
   isActive: boolean;
   createdAt: Date;
 }
 
 export interface AuthRequest extends Request {
   authUser?: SafeAuthUser;
+  sessionToken?: string;
+  sessionTokenHash?: string;
 }
 
-const SAFE_USER_COLUMNS = {
-  id: users.id,
-  uid: users.uid,
-  name: users.name,
-  email: users.email,
-  role: users.role,
-  isActive: users.isActive,
-  createdAt: users.createdAt,
-};
+const SESSION_TOUCH_INTERVAL_MS = 5 * 60 * 1000;
 
-async function resolveUserFromToken(token: string): Promise<SafeAuthUser | null> {
-  // 1. Check MangaToon HMAC session token
-  const session = verifySessionToken(token);
-  if (session) {
-    const [row] = await db
-      .select(SAFE_USER_COLUMNS)
-      .from(users)
-      .where(eq(users.id, session.sub))
-      .limit(1);
-    if (!row || !row.isActive) return null;
-    return {
-      ...row,
+async function resolveUserFromToken(
+  token: string,
+): Promise<{ user: SafeAuthUser; tokenHash: string } | null> {
+  if (!token || token.length < 16 || token.length > 512) return null;
+
+  const tokenHash = hashOpaqueToken(token);
+  const now = new Date();
+
+  const [row] = await db
+    .select({
+      sessionId: userSessions.id,
+      lastUsedAt: userSessions.lastUsedAt,
+      id: users.id,
+      uid: users.uid,
+      name: users.name,
+      email: users.email,
+      role: users.role,
+      avatarUrl: users.avatarUrl,
+      isActive: users.isActive,
+      createdAt: users.createdAt,
+    })
+    .from(userSessions)
+    .innerJoin(users, eq(userSessions.userId, users.id))
+    .where(
+      and(
+        eq(userSessions.tokenHash, tokenHash),
+        isNull(userSessions.revokedAt),
+        gt(userSessions.expiresAt, now),
+      ),
+    )
+    .limit(1);
+
+  if (!row || !row.isActive) return null;
+
+  // Throttle lastUsedAt updates to avoid extra write traffic on every request
+  if (now.getTime() - row.lastUsedAt.getTime() > SESSION_TOUCH_INTERVAL_MS) {
+    db.update(userSessions)
+      .set({ lastUsedAt: now })
+      .where(eq(userSessions.id, row.sessionId))
+      .catch(() => {
+        // Non-fatal telemetry update
+      });
+  }
+
+  return {
+    tokenHash,
+    user: {
+      id: row.id,
+      uid: row.uid,
+      name: row.name,
+      email: row.email,
       role: row.role === 'ADMIN' ? 'ADMIN' : 'USER',
-    };
-  }
-
-  // 2. Fallback to Firebase Auth ID Token cryptographic verification
-  try {
-    const decoded = await adminAuth.verifyIdToken(token);
-    const email = (decoded.email ?? '').trim().toLowerCase();
-    // Require cryptographically verified email before trusting or linking identity
-    if (!email || decoded.email_verified !== true) return null;
-    const displayName = (decoded.name || email.split('@')[0] || 'Pembaca').slice(0, 80);
-
-    // Look up by uid first, then by verified email
-    const [byUid] = await db
-      .select(SAFE_USER_COLUMNS)
-      .from(users)
-      .where(eq(users.uid, decoded.uid))
-      .limit(1);
-
-    if (byUid) {
-      if (!byUid.isActive) return null;
-      return { ...byUid, role: byUid.role === 'ADMIN' ? 'ADMIN' : 'USER' };
-    }
-
-    const [byEmail] = await db
-      .select(SAFE_USER_COLUMNS)
-      .from(users)
-      .where(eq(users.email, email))
-      .limit(1);
-
-    if (byEmail) {
-      if (!byEmail.isActive) return null;
-      // Preserve existing role without auto-escalating via Google Sign-In
-      const [updated] = await db
-        .update(users)
-        .set({ uid: decoded.uid, updatedAt: new Date() })
-        .where(eq(users.id, byEmail.id))
-        .returning(SAFE_USER_COLUMNS);
-      if (!updated) return null;
-      return { ...updated, role: updated.role === 'ADMIN' ? 'ADMIN' : 'USER' };
-    }
-
-    // Google Sign-In ALWAYS creates new accounts as regular USER (never auto-ADMIN)
-    const [created] = await db
-      .insert(users)
-      .values({
-        uid: decoded.uid,
-        name: displayName,
-        email,
-        role: 'USER',
-        isActive: true,
-      })
-      .onConflictDoUpdate({
-        target: users.email,
-        set: { uid: decoded.uid, updatedAt: new Date() },
-      })
-      .returning(SAFE_USER_COLUMNS);
-
-    if (!created || !created.isActive) return null;
-    return { ...created, role: created.role === 'ADMIN' ? 'ADMIN' : 'USER' };
-  } catch {
-    return null;
-  }
+      avatarUrl: row.avatarUrl,
+      isActive: row.isActive,
+      createdAt: row.createdAt,
+    },
+  };
 }
 
 export function createRateLimiter(options: {
@@ -115,7 +91,6 @@ export function createRateLimiter(options: {
 
   return (req: Request, res: Response, next: NextFunction): void => {
     const now = Date.now();
-    // Prune expired buckets periodically to keep memory bounded
     if (hits.size > 500) {
       for (const [k, v] of hits.entries()) {
         if (v.resetAt <= now) hits.delete(k);
@@ -200,9 +175,11 @@ export async function optionalAuth(
   const { token } = extractRequestToken(req);
   if (token) {
     try {
-      const user = await resolveUserFromToken(token);
-      if (user) {
-        req.authUser = user;
+      const resolved = await resolveUserFromToken(token);
+      if (resolved) {
+        req.authUser = resolved.user;
+        req.sessionToken = token;
+        req.sessionTokenHash = resolved.tokenHash;
       }
     } catch (err) {
       console.error('Optional auth lookup error:', err);
@@ -228,12 +205,14 @@ export async function requireAuth(
   }
 
   try {
-    const user = await resolveUserFromToken(token);
-    if (!user) {
+    const resolved = await resolveUserFromToken(token);
+    if (!resolved) {
       res.status(401).json({ error: 'Sesi tidak valid, kedaluwarsa, atau akun dinonaktifkan.' });
       return;
     }
-    req.authUser = user;
+    req.authUser = resolved.user;
+    req.sessionToken = token;
+    req.sessionTokenHash = resolved.tokenHash;
     next();
   } catch (err) {
     console.error('Auth middleware error:', err);

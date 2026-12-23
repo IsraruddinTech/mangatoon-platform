@@ -14,6 +14,10 @@ import {
 } from '../../db/schema.ts';
 import { ensureSeeded } from '../../db/seed.ts';
 import { optionalAuth, type AuthRequest } from '../../middleware/auth.ts';
+import {
+  assignFeaturedGenreArtwork,
+  getEquivalentGenreSlugs,
+} from '../../utils/genreDiscovery.ts';
 import { rankPersonalizedComics } from '../../utils/platform.ts';
 import { isValidComicStatus, isValidComicType } from '../../utils/validation.ts';
 
@@ -119,7 +123,7 @@ router.get('/home', optionalAuth, async (req: AuthRequest, res) => {
   try {
     await ensureSeeded();
 
-    const [allMangas, allGenres, genreCounts] = await Promise.all([
+    const [allMangas, allGenres, genreCounts, genreArtworkLinks] = await Promise.all([
       db
         .select()
         .from(mangas)
@@ -129,12 +133,24 @@ router.get('/home', optionalAuth, async (req: AuthRequest, res) => {
       db
         .select({
           genreId: mangaGenres.genreId,
-          total: count(),
+          total: sql<number>`COUNT(DISTINCT ${mangaGenres.mangaId})::int`,
         })
         .from(mangaGenres)
         .innerJoin(mangas, eq(mangaGenres.mangaId, mangas.id))
         .where(PUBLIC_MANGA_FILTER)
         .groupBy(mangaGenres.genreId),
+      db
+        .select({
+          genreId: mangaGenres.genreId,
+          mangaId: mangas.id,
+          title: mangas.title,
+          coverUrl: mangas.coverUrl,
+          viewsCount: mangas.viewsCount,
+          rating: mangas.rating,
+        })
+        .from(mangaGenres)
+        .innerJoin(mangas, eq(mangaGenres.mangaId, mangas.id))
+        .where(PUBLIC_MANGA_FILTER),
     ]);
 
     const hydrated = await hydrateMangas(allMangas);
@@ -166,15 +182,16 @@ router.get('/home', optionalAuth, async (req: AuthRequest, res) => {
 
     const countMap = new Map<number, number>();
     for (const row of genreCounts) {
-      countMap.set(row.genreId, row.total);
+      countMap.set(row.genreId, Number(row.total) || 0);
     }
 
-    const activeGenres = allGenres
-      .map((g) => ({
+    const enrichedGenres = assignFeaturedGenreArtwork(
+      allGenres.map((g) => ({
         ...g,
         mangaCount: countMap.get(g.id) ?? 0,
-      }))
-      .filter((g) => g.mangaCount > 0);
+      })),
+      genreArtworkLinks,
+    );
 
     let continueReading: unknown[] = [];
     let recentlyRead: unknown[] = [];
@@ -297,7 +314,8 @@ router.get('/home', optionalAuth, async (req: AuthRequest, res) => {
       continueReading,
       recentlyRead,
       personalized,
-      genres: activeGenres.length > 0 ? activeGenres : allGenres.map((g) => ({ ...g, mangaCount: 0 })),
+      totalComics: hydrated.length,
+      genres: enrichedGenres,
     });
   } catch (error) {
     console.error('Failed to load homepage data:', error);
@@ -308,31 +326,54 @@ router.get('/home', optionalAuth, async (req: AuthRequest, res) => {
 router.get('/genres', async (_req, res) => {
   try {
     await ensureSeeded();
-    const [allGenres, counts] = await Promise.all([
+    const [allGenres, counts, totalComicsRows, genreArtworkLinks] = await Promise.all([
       db.select().from(genres).orderBy(asc(genres.name)),
       db
         .select({
           genreId: mangaGenres.genreId,
-          total: count(),
+          total: sql<number>`COUNT(DISTINCT ${mangaGenres.mangaId})::int`,
         })
         .from(mangaGenres)
         .innerJoin(mangas, eq(mangaGenres.mangaId, mangas.id))
         .where(PUBLIC_MANGA_FILTER)
         .groupBy(mangaGenres.genreId),
+      db
+        .select({
+          total: sql<number>`COUNT(DISTINCT ${mangas.id})::int`,
+        })
+        .from(mangas)
+        .where(PUBLIC_MANGA_FILTER),
+      db
+        .select({
+          genreId: mangaGenres.genreId,
+          mangaId: mangas.id,
+          title: mangas.title,
+          coverUrl: mangas.coverUrl,
+          viewsCount: mangas.viewsCount,
+          rating: mangas.rating,
+        })
+        .from(mangaGenres)
+        .innerJoin(mangas, eq(mangaGenres.mangaId, mangas.id))
+        .where(PUBLIC_MANGA_FILTER),
     ]);
 
     const countMap = new Map<number, number>();
-    for (const row of counts) countMap.set(row.genreId, row.total);
+    for (const row of counts) countMap.set(row.genreId, Number(row.total) || 0);
 
-    const populated = allGenres
-      .map((g) => ({
+    const enrichedGenres = assignFeaturedGenreArtwork(
+      allGenres.map((g) => ({
         ...g,
         mangaCount: countMap.get(g.id) ?? 0,
-      }))
-      .filter((g) => g.mangaCount > 0);
+      })),
+      genreArtworkLinks,
+    );
+
+    const totalComics = Number(totalComicsRows[0]?.total ?? 0);
 
     res.json({
-      genres: populated.length > 0 ? populated : allGenres.map((g) => ({ ...g, mangaCount: 0 })),
+      genres: enrichedGenres,
+      totalGenres: enrichedGenres.length,
+      totalComics,
     });
   } catch (error) {
     console.error('Failed to load genres:', error);
@@ -386,13 +427,13 @@ router.get('/mangas', async (req, res) => {
     }
 
     if (genreSlug) {
-      const [foundGenre] = await db
+      const equivalentSlugs = getEquivalentGenreSlugs(genreSlug);
+      const foundGenres = await db
         .select({ id: genres.id })
         .from(genres)
-        .where(eq(genres.slug, genreSlug))
-        .limit(1);
+        .where(inArray(genres.slug, equivalentSlugs));
 
-      if (!foundGenre) {
+      if (foundGenres.length === 0) {
         res.json({
           items: [],
           pagination: { page, limit, total: 0, totalPages: 0 },
@@ -401,9 +442,14 @@ router.get('/mangas', async (req, res) => {
       }
 
       const matchingLinks = await db
-        .select({ mangaId: mangaGenres.mangaId })
+        .selectDistinct({ mangaId: mangaGenres.mangaId })
         .from(mangaGenres)
-        .where(eq(mangaGenres.genreId, foundGenre.id));
+        .where(
+          inArray(
+            mangaGenres.genreId,
+            foundGenres.map((g) => g.id),
+          ),
+        );
 
       const matchingIds = matchingLinks.map((l) => l.mangaId);
       if (matchingIds.length === 0) {

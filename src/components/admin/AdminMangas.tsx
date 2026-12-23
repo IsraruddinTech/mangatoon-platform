@@ -11,7 +11,6 @@ import {
   RefreshCw,
   Search,
   Trash2,
-  Upload,
   X,
 } from 'lucide-react';
 import { CoverImage } from '../CoverImage';
@@ -93,7 +92,6 @@ export function AdminMangas() {
   const [editingId, setEditingId] = useState<number | null>(null);
   const [form, setForm] = useState<MangaFormState>(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
-  const [uploadingCover, setUploadingCover] = useState(false);
 
   const [busyId, setBusyId] = useState<number | null>(null);
   const [batchImporting, setBatchImporting] = useState(false);
@@ -167,27 +165,6 @@ export function AdminMangas() {
       genreIds: comic.genres.map((g) => g.id),
     });
     setModalOpen(true);
-  };
-
-  const handleUploadCover = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadingCover(true);
-    try {
-      const fd = new FormData();
-      fd.append('image', file);
-      const res = await apiRequest<{ url: string }>('/api/admin/upload', {
-        method: 'POST',
-        body: fd,
-      });
-      setForm((prev) => ({ ...prev, coverUrl: res.url }));
-      showToast('Gambar cover berhasil diunggah.', 'success');
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : 'Gagal mengunggah cover.', 'error');
-    } finally {
-      setUploadingCover(false);
-      e.target.value = '';
-    }
   };
 
   const toggleGenre = (genreId: number) => {
@@ -933,42 +910,71 @@ export function AdminMangas() {
                 </div>
               </div>
 
-              {/* Cover Upload + URL */}
-              <div className="space-y-2">
-                <label htmlFor="manga-cover-url" className="block text-xs font-medium text-zinc-300">
-                  Cover Komik (URL Sumber Terverifikasi atau Unggahan)
-                </label>
-                <div className="flex flex-col sm:flex-row gap-3 items-start">
-                  <div className="relative h-24 w-16 rounded-md overflow-hidden bg-[#0E1017] border border-white/10 shrink-0">
-                    <CoverImage
-                      src={form.coverUrl}
-                      alt="Preview cover"
-                      loading="eager"
-                      decoding="async"
-                      showFallbackTitle={false}
-                      iconClassName="h-5 w-5 text-zinc-600"
-                      fallbackClassName="flex h-full w-full items-center justify-center bg-[#0E1017]"
-                      className="h-full w-full object-contain"
-                    />
-                  </div>
-                  <div className="flex-1 w-full space-y-2">
-                    <input
-                      id="manga-cover-url"
-                      type="text"
-                      value={form.coverUrl}
-                      onChange={(e) => setForm((p) => ({ ...p, coverUrl: e.target.value }))}
-                      className="w-full rounded-lg border border-white/[0.1] bg-[#0D0F15] px-3 py-2 text-sm text-white focus:border-[#E11D48] focus:outline-none"
-                    />
-                    <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-white/[0.12] bg-[#181B26] px-3.5 py-2 text-xs font-medium text-zinc-200 hover:bg-[#202535]">
-                      <Upload className="h-3.5 w-3.5" aria-hidden="true" />
-                      {uploadingCover ? 'Mengunggah...' : 'Unggah File Cover (PNG/JPG/WEBP, maks 5MB)'}
-                      <input
-                        type="file"
-                        accept="image/png,image/jpeg,image/webp,image/gif"
-                        onChange={handleUploadCover}
-                        className="sr-only"
+              {/* Cover URL & Hero Background URL */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="space-y-2">
+                  <label htmlFor="manga-cover-url" className="block text-xs font-medium text-zinc-300">
+                    URL Cover Komik (HTTPS)
+                  </label>
+                  <div className="flex gap-3 items-start">
+                    <div className="relative h-24 w-16 rounded-md overflow-hidden bg-[#0E1017] border border-white/10 shrink-0">
+                      <CoverImage
+                        src={form.coverUrl}
+                        alt="Preview cover"
+                        loading="eager"
+                        decoding="async"
+                        showFallbackTitle={false}
+                        iconClassName="h-5 w-5 text-zinc-600"
+                        fallbackClassName="flex h-full w-full items-center justify-center bg-[#0E1017]"
+                        className="h-full w-full object-contain"
                       />
-                    </label>
+                    </div>
+                    <div className="flex-1 w-full space-y-1.5">
+                      <input
+                        id="manga-cover-url"
+                        type="text"
+                        placeholder="https://..."
+                        value={form.coverUrl}
+                        onChange={(e) => setForm((p) => ({ ...p, coverUrl: e.target.value }))}
+                        className="w-full rounded-lg border border-white/[0.1] bg-[#0D0F15] px-3 py-2 text-sm text-white placeholder:text-zinc-500 focus:border-[#E11D48] focus:outline-none"
+                      />
+                      <p className="text-[11px] text-zinc-400">
+                        Gunakan URL gambar eksternal yang valid (HTTPS) atau jalur aset bawaan.
+                      </p>
+                    </div>
+                  </div>
+                </div>
+
+                <div className="space-y-2">
+                  <label htmlFor="manga-banner-url" className="block text-xs font-medium text-zinc-300">
+                    URL Hero Background (HTTPS, Opsional)
+                  </label>
+                  <div className="flex gap-3 items-start">
+                    <div className="relative h-24 w-28 rounded-md overflow-hidden bg-[#0E1017] border border-white/10 shrink-0">
+                      <CoverImage
+                        src={form.bannerUrl || form.coverUrl}
+                        alt="Preview hero background"
+                        loading="eager"
+                        decoding="async"
+                        showFallbackTitle={false}
+                        iconClassName="h-5 w-5 text-zinc-600"
+                        fallbackClassName="flex h-full w-full items-center justify-center bg-[#0E1017]"
+                        className="h-full w-full object-cover"
+                      />
+                    </div>
+                    <div className="flex-1 w-full space-y-1.5">
+                      <input
+                        id="manga-banner-url"
+                        type="text"
+                        placeholder="https://..."
+                        value={form.bannerUrl}
+                        onChange={(e) => setForm((p) => ({ ...p, bannerUrl: e.target.value }))}
+                        className="w-full rounded-lg border border-white/[0.1] bg-[#0D0F15] px-3 py-2 text-sm text-white placeholder:text-zinc-500 focus:border-[#E11D48] focus:outline-none"
+                      />
+                      <p className="text-[11px] text-zinc-400">
+                        Dipakai sebagai latar belakang hero tajam; jika kosong akan memakai cover.
+                      </p>
+                    </div>
                   </div>
                 </div>
               </div>

@@ -1,8 +1,6 @@
 import crypto from 'node:crypto';
 import { Router, type NextFunction, type Request, type Response } from 'express';
-import multer from 'multer';
 import { INITIAL_GENRES, INITIAL_MANGAS } from '../db/seed.ts';
-import { adminAuth } from '../lib/firebase-admin.ts';
 import { extractRequestToken, passesCsrfCheck } from '../middleware/auth.ts';
 import {
   CURATED_TARGET_CATALOG,
@@ -14,6 +12,10 @@ import {
   SMITHSONIAN_CC0_ATTRIBUTION,
 } from '../utils/catalogMapper.ts';
 import {
+  assignFeaturedGenreArtwork,
+  getEquivalentGenreSlugs,
+} from '../utils/genreDiscovery.ts';
+import {
   fetchMangaDexById,
   fetchMangaDexFeedChapters,
   fetchMangaDexStats,
@@ -21,18 +23,17 @@ import {
   searchMangaDex,
 } from './catalogImporter.ts';
 import {
-  getSessionSecretStatus,
+  SESSION_TTL_SECONDS,
+  buildClearSessionCookie,
+  buildSessionCookie,
+  generateOpaqueToken,
+  getAdminSetupToken,
+  hashOpaqueToken,
   hashPassword,
+  isSmtpConfigured,
   safeEqualStrings,
-  signSessionToken,
   verifyPassword,
-  verifySessionToken,
 } from '../utils/crypto.ts';
-import {
-  detectImageMimeFromMagicBytes,
-  isAllowedUploadFile,
-} from '../utils/serverUpload.ts';
-import { getStorageConfigSummary, imageStorage } from '../utils/storage.ts';
 import {
   clampRatingScore,
   computeRatingSummary,
@@ -51,7 +52,6 @@ import {
   isValidComicType,
   isValidEmail,
   isValidImportStatus,
-  MAX_UPLOAD_BYTES,
   slugify,
   validatePassword,
   validateStrictPageReorder,
@@ -167,6 +167,25 @@ interface MockActivity {
 
 interface MockRequest extends Request {
   mockUser?: Omit<MockUser, 'passwordHash' | 'updatedAt'>;
+  mockSessionToken?: string;
+}
+
+interface MockSession {
+  userId: number;
+  tokenHash: string;
+  expiresAt: Date;
+  createdAt: Date;
+  lastUsedAt: Date;
+  userAgent: string | null;
+  revokedAt: Date | null;
+}
+
+interface MockPasswordResetToken {
+  userId: number;
+  tokenHash: string;
+  expiresAt: Date;
+  usedAt: Date | null;
+  createdAt: Date;
 }
 
 function toSafeUser(u: MockUser) {
@@ -176,58 +195,18 @@ function toSafeUser(u: MockUser) {
     name: u.name,
     email: u.email,
     role: u.role,
+    avatarUrl: u.avatarUrl ?? null,
     isActive: u.isActive,
     createdAt: u.createdAt,
   };
 }
 
 function setSessionCookie(res: Response, token: string): void {
-  res.setHeader(
-    'Set-Cookie',
-    `mt_session=${encodeURIComponent(token)}; Path=/; Max-Age=604800; HttpOnly; Secure; SameSite=None; Partitioned`,
-  );
+  res.setHeader('Set-Cookie', buildSessionCookie(token));
 }
 
 function clearSessionCookie(res: Response): void {
-  res.setHeader(
-    'Set-Cookie',
-    'mt_session=; Path=/; Max-Age=0; HttpOnly; Secure; SameSite=None; Partitioned',
-  );
-}
-
-const upload = multer({
-  storage: multer.memoryStorage(),
-  limits: { fileSize: MAX_UPLOAD_BYTES, files: 30 },
-  fileFilter: (_req, file, cb) => {
-    if (!isAllowedUploadFile(file.mimetype, file.originalname)) {
-      cb(new Error('Tipe atau ekstensi file tidak diizinkan. Hanya gambar PNG, JPG, WEBP, atau GIF.'));
-      return;
-    }
-    cb(null, true);
-  },
-});
-
-async function saveValidatedImage(file: Express.Multer.File): Promise<string> {
-  if (!file || !file.buffer || file.buffer.length === 0) {
-    throw new Error('File gambar kosong.');
-  }
-  if (file.size > MAX_UPLOAD_BYTES || file.buffer.length > MAX_UPLOAD_BYTES) {
-    throw new Error('Ukuran file gambar maksimal 5 MB.');
-  }
-  if (!isAllowedUploadFile(file.mimetype, file.originalname)) {
-    throw new Error('Tipe atau ekstensi file tidak diizinkan. Hanya gambar PNG, JPG, WEBP, atau GIF.');
-  }
-  const detected = detectImageMimeFromMagicBytes(file.buffer);
-  if (!detected) {
-    throw new Error('Konten file bukan gambar PNG, JPG, WEBP, atau GIF yang valid.');
-  }
-  const filename = `${Date.now()}-${crypto.randomUUID()}${detected.ext}`;
-  const stored = await imageStorage.saveImage({
-    buffer: file.buffer,
-    filename,
-    contentType: detected.mime,
-  });
-  return stored.url;
+  res.setHeader('Set-Cookie', buildClearSessionCookie());
 }
 
 export function createMockApiRouter(isProd: boolean): Router {
@@ -247,6 +226,8 @@ export function createMockApiRouter(isProd: boolean): Router {
   let nextImportLogId = 1;
 
   const users: MockUser[] = [];
+  const sessions = new Map<string, MockSession>();
+  const passwordResetTokens = new Map<string, MockPasswordResetToken>();
   const genres: MockGenre[] = [];
   const mangas: MockManga[] = [];
   const mangaGenreLinks: Array<{ mangaId: number; genreId: number }> = [];
@@ -948,56 +929,59 @@ export function createMockApiRouter(isProd: boolean): Router {
     };
   }
 
-  async function resolveUserFromToken(token: string): Promise<MockRequest['mockUser'] | null> {
-    const session = verifySessionToken(token);
-    if (session) {
-      const found = users.find((u) => u.id === session.sub);
-      if (!found || !found.isActive) return null;
-      return toSafeUser(found);
-    }
+  function createMockSession(userId: number, req: Request): string {
+    const token = generateOpaqueToken();
+    const tokenHash = hashOpaqueToken(token);
+    const now = new Date();
+    const ua = typeof req.headers['user-agent'] === 'string' ? req.headers['user-agent'].slice(0, 250) : null;
+    sessions.set(tokenHash, {
+      userId,
+      tokenHash,
+      expiresAt: new Date(now.getTime() + SESSION_TTL_SECONDS * 1000),
+      createdAt: now,
+      lastUsedAt: now,
+      userAgent: ua,
+      revokedAt: null,
+    });
+    return token;
+  }
 
-    try {
-      const decoded = await adminAuth.verifyIdToken(token);
-      const email = (decoded.email ?? '').trim().toLowerCase();
-      if (!email || decoded.email_verified !== true) return null;
-      const displayName = (decoded.name || email.split('@')[0] || 'Pembaca').slice(0, 80);
-
-      let found = users.find((u) => u.uid === decoded.uid) ?? users.find((u) => u.email === email);
-      if (found) {
-        if (!found.isActive) return null;
-        found.uid = decoded.uid;
-        found.updatedAt = new Date();
-        return toSafeUser(found);
+  function revokeUserSessions(userId: number): void {
+    const now = new Date();
+    for (const s of sessions.values()) {
+      if (s.userId === userId && !s.revokedAt) {
+        s.revokedAt = now;
       }
-
-      found = {
-        id: nextUserId++,
-        uid: decoded.uid,
-        name: displayName,
-        email,
-        passwordHash: null,
-        role: 'USER',
-        isActive: true,
-        createdAt: new Date(),
-        updatedAt: new Date(),
-      };
-      users.push(found);
-      return toSafeUser(found);
-    } catch {
-      return null;
     }
   }
 
-  async function optionalAuth(req: MockRequest, _res: Response, next: NextFunction) {
+  function resolveUserFromToken(token: string): MockRequest['mockUser'] | null {
+    if (!token || token.length < 16 || token.length > 512) return null;
+    const tokenHash = hashOpaqueToken(token);
+    const session = sessions.get(tokenHash);
+    if (!session || session.revokedAt) return null;
+    const now = new Date();
+    if (session.expiresAt.getTime() <= now.getTime()) return null;
+
+    const found = users.find((u) => u.id === session.userId);
+    if (!found || !found.isActive) return null;
+    session.lastUsedAt = now;
+    return toSafeUser(found);
+  }
+
+  function optionalAuth(req: MockRequest, _res: Response, next: NextFunction) {
     const { token } = extractRequestToken(req);
     if (token) {
-      const user = await resolveUserFromToken(token);
-      if (user) req.mockUser = user;
+      const user = resolveUserFromToken(token);
+      if (user) {
+        req.mockUser = user;
+        req.mockSessionToken = token;
+      }
     }
     next();
   }
 
-  async function requireAuth(req: MockRequest, res: Response, next: NextFunction) {
+  function requireAuth(req: MockRequest, res: Response, next: NextFunction) {
     const { token, viaCookie } = extractRequestToken(req);
     if (!token) {
       res.status(401).json({ error: 'Silakan login terlebih dahulu untuk mengakses fitur ini.' });
@@ -1007,12 +991,13 @@ export function createMockApiRouter(isProd: boolean): Router {
       res.status(403).json({ error: 'Permintaan ditolak oleh validasi keamanan CSRF.' });
       return;
     }
-    const user = await resolveUserFromToken(token);
+    const user = resolveUserFromToken(token);
     if (!user) {
       res.status(401).json({ error: 'Sesi tidak valid, kedaluwarsa, atau akun dinonaktifkan.' });
       return;
     }
     req.mockUser = user;
+    req.mockSessionToken = token;
     next();
   }
 
@@ -1030,30 +1015,31 @@ export function createMockApiRouter(isProd: boolean): Router {
 
   // Health check
   router.get('/health', (_req, res) => {
-    const session = getSessionSecretStatus();
-    const storage = getStorageConfigSummary();
     res.json({
       status: 'ok',
       environment: isProd ? 'production' : 'development',
+      runtime: 'node-express-mock-dev',
       database: 'in-memory-verified-catalog',
+      databaseProvider: 'mock-dev',
+      imageMode: 'external-url',
       realCatalogLoaded: catalogImportDone,
       totalMangas: mangas.length,
       publishedRealMangas: mangas.filter((m) => !m.isDemo && isPublicManga(m)).length,
-      sessionSecretConfigured: session.configured && session.meetsMinEntropy,
-      storageProvider: storage.provider,
       adminInitialized: users.some((u) => u.role === 'ADMIN'),
-      bootstrapPasscodeConfigured: (process.env['ADMIN_BOOTSTRAP_PASSCODE'] || '').trim().length > 0,
+      setupTokenConfigured: getAdminSetupToken().length > 0,
+      smtpConfigured: isSmtpConfigured(),
     });
   });
 
   // Auth routes
   router.get('/auth/status', (_req, res) => {
     const hasAdmin = users.some((u) => u.role === 'ADMIN');
-    const envPasscode = (process.env['ADMIN_BOOTSTRAP_PASSCODE'] || '').trim();
+    const setupToken = getAdminSetupToken();
     res.json({
       hasAdmin,
       bootstrapAvailable: !hasAdmin,
-      requiresPasscode: !hasAdmin && envPasscode.length > 0,
+      requiresSetupToken: !hasAdmin && setupToken.length > 0,
+      smtpConfigured: isSmtpConfigured(),
     });
   });
 
@@ -1061,6 +1047,8 @@ export function createMockApiRouter(isProd: boolean): Router {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const confirmPassword =
+      typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : undefined;
 
     if (name.length < 2 || name.length > 80) {
       res.status(400).json({ error: 'Nama lengkap harus antara 2 hingga 80 karakter.' });
@@ -1073,6 +1061,10 @@ export function createMockApiRouter(isProd: boolean): Router {
     const pwdCheck = validatePassword(password);
     if (!pwdCheck.valid) {
       res.status(400).json({ error: pwdCheck.message });
+      return;
+    }
+    if (confirmPassword !== undefined && password !== confirmPassword) {
+      res.status(400).json({ error: 'Konfirmasi password tidak cocok.' });
       return;
     }
     if (users.some((u) => u.email === email)) {
@@ -1094,7 +1086,7 @@ export function createMockApiRouter(isProd: boolean): Router {
     };
     users.push(created);
 
-    const token = signSessionToken({ sub: created.id, email: created.email, role: 'USER' });
+    const token = createMockSession(created.id, req);
     setSessionCookie(res, token);
     res.status(201).json({ token, user: toSafeUser(created) });
   });
@@ -1117,7 +1109,7 @@ export function createMockApiRouter(isProd: boolean): Router {
       return;
     }
 
-    const token = signSessionToken({ sub: found.id, email: found.email, role: found.role });
+    const token = createMockSession(found.id, req);
     setSessionCookie(res, token);
     res.json({ token, user: toSafeUser(found) });
   });
@@ -1126,7 +1118,10 @@ export function createMockApiRouter(isProd: boolean): Router {
     const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
     const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
     const password = typeof req.body?.password === 'string' ? req.body.password : '';
-    const passcode = typeof req.body?.passcode === 'string' ? req.body.passcode.trim() : '';
+    const confirmPassword =
+      typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : undefined;
+    const setupToken =
+      typeof req.body?.setupToken === 'string' ? req.body.setupToken.trim() : '';
 
     if (name.length < 2 || name.length > 80) {
       res.status(400).json({ error: 'Nama administrator harus antara 2 hingga 80 karakter.' });
@@ -1141,16 +1136,21 @@ export function createMockApiRouter(isProd: boolean): Router {
       res.status(400).json({ error: pwdCheck.message });
       return;
     }
+    if (confirmPassword !== undefined && password !== confirmPassword) {
+      res.status(400).json({ error: 'Konfirmasi password tidak cocok.' });
+      return;
+    }
 
-    const envPasscode = (process.env['ADMIN_BOOTSTRAP_PASSCODE'] || '').trim();
-    if (envPasscode.length > 0 && (!passcode || !safeEqualStrings(passcode, envPasscode))) {
-      res.status(403).json({ error: 'Passcode aktivasi administrator tidak valid.' });
+    const envSetupToken = getAdminSetupToken();
+    if (envSetupToken.length > 0 && (!setupToken || !safeEqualStrings(setupToken, envSetupToken))) {
+      res.status(403).json({ error: 'Token setup administrator tidak valid.' });
       return;
     }
 
     if (users.some((u) => u.role === 'ADMIN')) {
       res.status(403).json({
-        error: 'Akun administrator sudah aktif. Mekanisme bootstrap telah dinonaktifkan secara permanen.',
+        error:
+          'Akun administrator sudah aktif. Mekanisme setup awal telah dinonaktifkan secara permanen.',
       });
       return;
     }
@@ -1175,13 +1175,9 @@ export function createMockApiRouter(isProd: boolean): Router {
     users.push(created);
     logActivity(toSafeUser(created), 'SETUP', 'ADMIN', `Aktivasi akun administrator (${created.email})`);
 
-    const token = signSessionToken({ sub: created.id, email: created.email, role: 'ADMIN' });
+    const token = createMockSession(created.id, req);
     setSessionCookie(res, token);
     res.status(201).json({ token, user: toSafeUser(created) });
-  });
-
-  router.post('/auth/firebase-sync', requireAuth, (req: MockRequest, res) => {
-    res.json({ user: req.mockUser });
   });
 
   router.get('/auth/session', optionalAuth, (req: MockRequest, res) => {
@@ -1189,25 +1185,131 @@ export function createMockApiRouter(isProd: boolean): Router {
       res.json({ user: null, token: null });
       return;
     }
-    const token = signSessionToken({
-      sub: req.mockUser.id,
-      email: req.mockUser.email,
-      role: req.mockUser.role,
-    });
-    res.json({ user: req.mockUser, token });
+    res.json({ user: req.mockUser, token: req.mockSessionToken ?? null });
   });
 
   router.get('/auth/me', requireAuth, (req: MockRequest, res) => {
-    const user = req.mockUser!;
-    const token = signSessionToken({ sub: user.id, email: user.email, role: user.role });
-    res.json({ user, token });
+    res.json({ user: req.mockUser!, token: req.mockSessionToken ?? null });
+  });
+
+  router.post('/auth/change-password', requireAuth, async (req: MockRequest, res) => {
+    const authUser = req.mockUser!;
+    const currentPassword =
+      typeof req.body?.currentPassword === 'string' ? req.body.currentPassword : '';
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    const confirmPassword =
+      typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
+
+    if (!currentPassword) {
+      res.status(400).json({ error: 'Password saat ini wajib diisi.' });
+      return;
+    }
+    const pwdCheck = validatePassword(newPassword);
+    if (!pwdCheck.valid) {
+      res.status(400).json({ error: pwdCheck.message });
+      return;
+    }
+    if (newPassword !== confirmPassword) {
+      res.status(400).json({ error: 'Konfirmasi password baru tidak cocok.' });
+      return;
+    }
+    if (currentPassword === newPassword) {
+      res.status(400).json({ error: 'Password baru harus berbeda dari password saat ini.' });
+      return;
+    }
+
+    const found = users.find((u) => u.id === authUser.id);
+    if (!found || !found.passwordHash || !(await verifyPassword(currentPassword, found.passwordHash))) {
+      res.status(401).json({ error: 'Password saat ini tidak sesuai.' });
+      return;
+    }
+
+    found.passwordHash = await hashPassword(newPassword);
+    found.updatedAt = new Date();
+    revokeUserSessions(found.id);
+    const newToken = createMockSession(found.id, req);
+    setSessionCookie(res, newToken);
+    res.json({
+      message: 'Password berhasil diperbarui. Sesi perangkat lain telah dikeluarkan.',
+      token: newToken,
+      user: toSafeUser(found),
+    });
+  });
+
+  router.post('/auth/forgot-password', (req, res) => {
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!isValidEmail(email)) {
+      res.status(400).json({ error: 'Masukkan alamat email yang valid.' });
+      return;
+    }
+    if (!isSmtpConfigured()) {
+      res.status(503).json({
+        smtpConfigured: false,
+        emailSent: false,
+        error:
+          'Layanan email pemulihan password (SMTP) belum dikonfigurasi pada server. Hubungi administrator untuk membantu reset password akun Anda.',
+      });
+      return;
+    }
+    res.status(501).json({
+      smtpConfigured: true,
+      emailSent: false,
+      error:
+        'Pengiriman email otomatis SMTP belum diaktifkan pada build ini. Hubungi administrator untuk reset password.',
+    });
+  });
+
+  router.post('/auth/reset-password', async (req, res) => {
+    const token = typeof req.body?.token === 'string' ? req.body.token.trim() : '';
+    const password = typeof req.body?.password === 'string' ? req.body.password : '';
+    const confirmPassword =
+      typeof req.body?.confirmPassword === 'string' ? req.body.confirmPassword : '';
+
+    if (!token || token.length < 16) {
+      res.status(400).json({ error: 'Token reset password tidak valid.' });
+      return;
+    }
+    const pwdCheck = validatePassword(password);
+    if (!pwdCheck.valid) {
+      res.status(400).json({ error: pwdCheck.message });
+      return;
+    }
+    if (password !== confirmPassword) {
+      res.status(400).json({ error: 'Konfirmasi password tidak cocok.' });
+      return;
+    }
+
+    const tokenHash = hashOpaqueToken(token);
+    const entry = passwordResetTokens.get(tokenHash);
+    const now = new Date();
+    if (!entry || entry.usedAt || entry.expiresAt.getTime() <= now.getTime()) {
+      res.status(400).json({ error: 'Token reset password tidak valid atau sudah kedaluwarsa.' });
+      return;
+    }
+    const found = users.find((u) => u.id === entry.userId);
+    if (!found) {
+      res.status(400).json({ error: 'Token reset password tidak valid atau sudah kedaluwarsa.' });
+      return;
+    }
+    entry.usedAt = now;
+    found.passwordHash = await hashPassword(password);
+    found.updatedAt = now;
+    revokeUserSessions(found.id);
+    clearSessionCookie(res);
+    res.json({ message: 'Password berhasil diatur ulang. Silakan login dengan password baru Anda.' });
   });
 
   router.post('/auth/logout', (req, res) => {
-    const { viaCookie } = extractRequestToken(req);
+    const { token, viaCookie } = extractRequestToken(req);
     if (viaCookie && !passesCsrfCheck(req)) {
       res.status(403).json({ error: 'Permintaan logout ditolak oleh validasi keamanan CSRF.' });
       return;
+    }
+    if (token) {
+      const entry = sessions.get(hashOpaqueToken(token));
+      if (entry && !entry.revokedAt) {
+        entry.revokedAt = new Date();
+      }
     }
     clearSessionCookie(res);
     res.json({ message: 'Logout berhasil.' });
@@ -1241,15 +1343,43 @@ export function createMockApiRouter(isProd: boolean): Router {
       .slice(0, 6);
     const recommended = hydrated.filter((m) => m.isRecommended).slice(0, 6);
 
-    const publicIds = new Set(publicMangas.map((m) => m.id));
-    const genresWithCount = [...genres]
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((g) => ({
-        ...g,
-        mangaCount: mangaGenreLinks.filter((l) => l.genreId === g.id && publicIds.has(l.mangaId))
-          .length,
-      }));
-    const activeGenres = genresWithCount.filter((g) => g.mangaCount > 0);
+    const publicMangaMap = new Map(publicMangas.map((m) => [m.id, m]));
+    const genreCountsMap = new Map<number, Set<number>>();
+    const artworkCandidates: Array<{
+      genreId: number;
+      mangaId: number;
+      title: string;
+      coverUrl: string | null;
+      viewsCount: number;
+      rating: number;
+    }> = [];
+    for (const link of mangaGenreLinks) {
+      const m = publicMangaMap.get(link.mangaId);
+      if (!m) continue;
+      let set = genreCountsMap.get(link.genreId);
+      if (!set) {
+        set = new Set<number>();
+        genreCountsMap.set(link.genreId, set);
+      }
+      set.add(link.mangaId);
+      artworkCandidates.push({
+        genreId: link.genreId,
+        mangaId: m.id,
+        title: m.title,
+        coverUrl: m.coverUrl,
+        viewsCount: m.viewsCount,
+        rating: m.rating,
+      });
+    }
+    const genresWithCount = assignFeaturedGenreArtwork(
+      [...genres]
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((g) => ({
+          ...g,
+          mangaCount: genreCountsMap.get(g.id)?.size ?? 0,
+        })),
+      artworkCandidates,
+    );
 
     let continueReading: unknown[] = [];
     let recentlyRead: unknown[] = [];
@@ -1317,22 +1447,56 @@ export function createMockApiRouter(isProd: boolean): Router {
       continueReading,
       recentlyRead,
       personalized,
-      genres: activeGenres.length > 0 ? activeGenres : genresWithCount,
+      totalComics: publicMangas.length,
+      genres: genresWithCount,
     });
   });
 
   router.get('/genres', async (_req, res) => {
     await ensureRealCatalogLoaded();
-    const publicIds = new Set(mangas.filter(isPublicManga).map((m) => m.id));
-    const all = [...genres]
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((g) => ({
-        ...g,
-        mangaCount: mangaGenreLinks.filter((l) => l.genreId === g.id && publicIds.has(l.mangaId))
-          .length,
-      }));
-    const populated = all.filter((g) => g.mangaCount > 0);
-    res.json({ genres: populated.length > 0 ? populated : all });
+    const publicMangas = mangas.filter(isPublicManga);
+    const publicMangaMap = new Map(publicMangas.map((m) => [m.id, m]));
+    const genreCountsMap = new Map<number, Set<number>>();
+    const artworkCandidates: Array<{
+      genreId: number;
+      mangaId: number;
+      title: string;
+      coverUrl: string | null;
+      viewsCount: number;
+      rating: number;
+    }> = [];
+    for (const link of mangaGenreLinks) {
+      const m = publicMangaMap.get(link.mangaId);
+      if (!m) continue;
+      let set = genreCountsMap.get(link.genreId);
+      if (!set) {
+        set = new Set<number>();
+        genreCountsMap.set(link.genreId, set);
+      }
+      set.add(link.mangaId);
+      artworkCandidates.push({
+        genreId: link.genreId,
+        mangaId: m.id,
+        title: m.title,
+        coverUrl: m.coverUrl,
+        viewsCount: m.viewsCount,
+        rating: m.rating,
+      });
+    }
+    const all = assignFeaturedGenreArtwork(
+      [...genres]
+        .sort((a, b) => a.name.localeCompare(b.name))
+        .map((g) => ({
+          ...g,
+          mangaCount: genreCountsMap.get(g.id)?.size ?? 0,
+        })),
+      artworkCandidates,
+    );
+    res.json({
+      genres: all,
+      totalGenres: all.length,
+      totalComics: publicMangas.length,
+    });
   });
 
   router.get('/mangas', async (req, res) => {
@@ -1371,13 +1535,16 @@ export function createMockApiRouter(isProd: boolean): Router {
       filtered = filtered.filter((m) => m.publicationYear === year);
     }
     if (genreSlug) {
-      const targetGenre = genres.find((g) => g.slug === genreSlug);
-      if (!targetGenre) {
+      const equivalentSlugs = new Set(getEquivalentGenreSlugs(genreSlug));
+      const targetGenreIds = new Set(
+        genres.filter((g) => equivalentSlugs.has(g.slug.toLowerCase())).map((g) => g.id),
+      );
+      if (targetGenreIds.size === 0) {
         res.json({ items: [], facets: { countries: [], years: [] }, pagination: { page, limit, total: 0, totalPages: 0 } });
         return;
       }
       const matchingIds = new Set(
-        mangaGenreLinks.filter((l) => l.genreId === targetGenre.id).map((l) => l.mangaId),
+        mangaGenreLinks.filter((l) => targetGenreIds.has(l.genreId)).map((l) => l.mangaId),
       );
       filtered = filtered.filter((m) => matchingIds.has(m.id));
     }
@@ -2148,17 +2315,11 @@ export function createMockApiRouter(isProd: boolean): Router {
     res.json({ items: importLogsList });
   });
 
-  adminRouter.post('/upload', upload.single('image'), async (req, res) => {
-    try {
-      if (!req.file) {
-        res.status(400).json({ error: 'Tidak ada file gambar yang diunggah.' });
-        return;
-      }
-      const url = await saveValidatedImage(req.file);
-      res.status(201).json({ url });
-    } catch (error) {
-      res.status(400).json({ error: error instanceof Error ? error.message : 'Gagal mengunggah gambar.' });
-    }
+  adminRouter.post('/upload', (_req, res) => {
+    res.status(400).json({
+      error:
+        'Upload file binary dinonaktifkan pada deployment serverless. Masukkan URL gambar eksternal (HTTPS) yang valid dan diizinkan.',
+    });
   });
 
   adminRouter.get('/mangas', async (_req, res) => {
@@ -2708,40 +2869,11 @@ export function createMockApiRouter(isProd: boolean): Router {
     res.json({ items });
   });
 
-  adminRouter.post('/chapters/:chapterId/pages/upload', upload.array('images', 30), async (req: MockRequest, res) => {
-    const chapterId = Number.parseInt(String(req.params['chapterId'] ?? ''), 10);
-    if (!chapters.some((c) => c.id === chapterId)) {
-      res.status(404).json({ error: 'Chapter tidak ditemukan.' });
-      return;
-    }
-    const files = Array.isArray(req.files) ? req.files : [];
-    if (files.length === 0) {
-      res.status(400).json({ error: 'Pilih minimal satu file gambar untuk diunggah.' });
-      return;
-    }
-    try {
-      const existingNums = chapterPages.filter((p) => p.chapterId === chapterId).map((p) => p.pageNumber);
-      let nextPageNum = (existingNums.length ? Math.max(...existingNums) : 0) + 1;
-      const inserted: MockPage[] = [];
-      for (const file of files) {
-        const url = await saveValidatedImage(file);
-        const page: MockPage = {
-          id: nextPageId++,
-          chapterId,
-          pageNumber: nextPageNum,
-          imageUrl: url,
-          caption: `Halaman ${nextPageNum}`,
-          createdAt: new Date(),
-          updatedAt: new Date(),
-        };
-        nextPageNum++;
-        chapterPages.push(page);
-        inserted.push(page);
-      }
-      res.status(201).json({ pages: inserted });
-    } catch (error) {
-      res.status(400).json({ error: error instanceof Error ? error.message : 'Gagal mengunggah halaman.' });
-    }
+  adminRouter.post('/chapters/:chapterId/pages/upload', (_req, res) => {
+    res.status(400).json({
+      error:
+        'Upload file binary dinonaktifkan pada deployment serverless. Tambahkan halaman menggunakan URL gambar eksternal (HTTPS) yang valid.',
+    });
   });
 
   adminRouter.post('/chapters/:chapterId/pages', (req: MockRequest, res) => {
@@ -2854,8 +2986,38 @@ export function createMockApiRouter(isProd: boolean): Router {
     }
     target.isActive = isActive;
     target.updatedAt = new Date();
+    if (!isActive) {
+      revokeUserSessions(target.id);
+    }
     logActivity(req.mockUser, isActive ? 'ACTIVATE' : 'DEACTIVATE', 'USER', target.email);
     res.json({ user: toSafeUser(target) });
+  });
+
+  adminRouter.post('/users/:id/reset-password', async (req: MockRequest, res) => {
+    const id = Number.parseInt(String(req.params['id'] ?? ''), 10);
+    const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ error: 'ID pengguna tidak valid.' });
+      return;
+    }
+    const pwdCheck = validatePassword(newPassword);
+    if (!pwdCheck.valid) {
+      res.status(400).json({ error: pwdCheck.message });
+      return;
+    }
+    const target = users.find((u) => u.id === id);
+    if (!target) {
+      res.status(404).json({ error: 'Pengguna tidak ditemukan.' });
+      return;
+    }
+    target.passwordHash = await hashPassword(newPassword);
+    target.updatedAt = new Date();
+    revokeUserSessions(target.id);
+    logActivity(req.mockUser, 'RESET_PASSWORD', 'USER', `Reset password manual untuk ${target.email}`);
+    res.json({
+      message: `Password untuk ${target.email} berhasil diatur ulang dan seluruh sesi lama telah dikeluarkan.`,
+      user: toSafeUser(target),
+    });
   });
 
   adminRouter.post('/covers/backfill', async (req: MockRequest, res) => {

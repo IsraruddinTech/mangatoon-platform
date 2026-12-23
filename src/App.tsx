@@ -5,6 +5,7 @@ import { Navbar } from './components/Navbar';
 import { Footer } from './components/Footer';
 import { HomePage } from './pages/HomePage';
 import { ExplorePage } from './pages/ExplorePage';
+import { GenresPage } from './pages/GenresPage';
 import { ComicDetailPage } from './pages/ComicDetailPage';
 import { ReaderPage } from './pages/ReaderPage';
 import { LibraryPage } from './pages/LibraryPage';
@@ -65,6 +66,7 @@ function AppShell() {
       <div className="flex-1">
         {pathname === '/' && <HomePage onNavigate={navigate} />}
         {pathname === '/explore' && <ExplorePage queryString={search} onNavigate={navigate} />}
+        {pathname === '/genres' && <GenresPage onNavigate={navigate} />}
         {comicMatch && (
           <ComicDetailPage slug={decodeURIComponent(comicMatch[1])} onNavigate={navigate} />
         )}
@@ -73,6 +75,7 @@ function AppShell() {
         {pathname === '/auth' && <AuthPage onNavigate={navigate} />}
         {pathname !== '/' &&
           pathname !== '/explore' &&
+          pathname !== '/genres' &&
           !comicMatch &&
           pathname !== '/library' &&
           pathname !== '/profile' &&

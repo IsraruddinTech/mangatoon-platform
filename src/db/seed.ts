@@ -16,7 +16,7 @@ export const INITIAL_GENRES = [
   { name: 'Action', slug: 'action', description: 'Pertarungan intens, seni bela diri, dan konflik berskala besar.' },
   { name: 'Fantasy', slug: 'fantasy', description: 'Dunia sihir, kerajaan kuno, dan makhluk mitologi.' },
   { name: 'Mystery', slug: 'mystery', description: 'Teka-teki kriminal, investigasi detektif, dan konspirasi gelap.' },
-  { name: 'Sci-Fi', slug: 'sci-fi', description: 'Teknologi futuristik, mecha orbital, dan eksplorasi antariksa.' },
+  { name: 'Science Fiction', slug: 'science-fiction', description: 'Teknologi futuristik, mecha orbital, dan eksplorasi antariksa.' },
   { name: 'Martial Arts', slug: 'martial-arts', description: 'Kultivasi energi spiritual, sekte pendekar, dan jurus pedang.' },
   { name: 'Drama', slug: 'drama', description: 'Konflik emosional mendalam dan dinamika karakter yang kuat.' },
   { name: 'Adventure', slug: 'adventure', description: 'Perjalanan melintasi wilayah tak dikenal dan penemuan baru.' },
@@ -135,7 +135,7 @@ export const INITIAL_MANGAS = [
     viewsCount: 178500,
     isFeatured: false,
     isRecommended: false,
-    genreSlugs: ['sci-fi', 'action', 'adventure'],
+    genreSlugs: ['science-fiction', 'action', 'adventure'],
     chapters: [
       { number: 1, title: 'Anomali Orbit Rendah', daysAgo: 16 },
       { number: 2, title: 'Sinkronisasi 98 Persen', daysAgo: 8 },
