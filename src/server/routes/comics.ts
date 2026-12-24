@@ -598,7 +598,7 @@ router.get('/mangas/:slug', optionalAuth, async (req: AuthRequest, res) => {
                 PUBLIC_MANGA_FILTER,
               ),
             )
-            .groupBy(mangaGenres.mangaId)
+            .groupBy(mangaGenres.mangaId, mangas.viewsCount)
             .orderBy(desc(count()), desc(mangas.viewsCount))
             .limit(6)
         : Promise.resolve([]),
