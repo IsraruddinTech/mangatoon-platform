@@ -2653,7 +2653,7 @@ export function createMockApiRouter(isProd: boolean): Router {
   });
 
   adminRouter.post('/import/catalog', async (req: MockRequest, res) => {
-    const includePublicDomainShowcase = req.body?.includePublicDomainShowcase !== false;
+    const includePublicDomainShowcase = req.body?.includePublicDomainShowcase === true;
     const hideDemoAfterSuccess = req.body?.hideDemoAfterSuccess !== false;
     const summary = await runBatchCatalogImport({
       includePublicDomainShowcase,

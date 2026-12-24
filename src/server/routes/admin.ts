@@ -714,22 +714,28 @@ router.post('/import/mangadex', async (req: AuthRequest, res) => {
 
 router.post('/import/catalog', async (req: AuthRequest, res) => {
   try {
-    const includePublicDomainShowcase = req.body?.includePublicDomainShowcase !== false;
-    const hideDemoAfterSuccess = req.body?.hideDemoAfterSuccess !== false;
+    const includePublicDomainShowcase = req.body?.includePublicDomainShowcase === true;
+    const hideDemoAfterSuccess = req.body?.hideDemoAfterSuccess === true;
+    const skipChapters = req.body?.skipChapters === true;
+    const dryRun = req.body?.dryRun === true;
 
     const summary = await importCuratedRealCatalog({
       includePublicDomainShowcase,
       hideDemoAfterSuccess,
+      skipChapters,
+      dryRun,
       actorId: req.authUser?.id,
       actorName: req.authUser?.name ?? 'Admin',
     });
 
-    await logAdminActivity(
-      req,
-      'IMPORT_BATCH',
-      'CATALOG',
-      `${summary.succeededCount}/18 judul MangaDex diverifikasi`,
-    );
+    if (!dryRun) {
+      await logAdminActivity(
+        req,
+        'IMPORT_BATCH',
+        'CATALOG',
+        `${summary.succeededCount}/18 judul MangaDex diverifikasi`,
+      );
+    }
 
     res.json({ summary });
   } catch (error) {

@@ -194,13 +194,14 @@ async function ensureGenresByNames(
 
 export interface ImportedComicReportItem {
   targetTitle: string;
-  status: 'IMPORTED' | 'UPDATED' | 'NEEDS_REVIEW' | 'NOT_FOUND' | 'ERROR';
+  status: 'IMPORTED' | 'UPDATED' | 'WOULD_IMPORT' | 'NEEDS_REVIEW' | 'NOT_FOUND' | 'ERROR';
   mangaId?: number;
   externalId?: string;
   sourceProvider: 'mangadex' | 'smithsonian_cc0';
   type?: string;
   hasCover: boolean;
   chaptersImported: number;
+  wouldImportChapters?: number;
   readMode: 'reader' | 'external' | 'none';
   message?: string;
 }
@@ -215,6 +216,7 @@ export async function upsertMangaDexComic(params: {
   actorId?: number | null;
   actorName?: string;
   skipChapters?: boolean;
+  dryRun?: boolean;
 }): Promise<ImportedComicReportItem> {
   const targetLabel = params.preferredEnglishTitle || params.mangadexId;
   try {
@@ -236,6 +238,22 @@ export async function upsertMangaDexComic(params: {
     const feedChapters = params.skipChapters
       ? []
       : await fetchMangaDexFeedChapters(mapped.externalId);
+
+    // Strictly return before touching db.transaction / insert / update / delete during dry-run
+    if (params.dryRun) {
+      return {
+        targetTitle: mapped.title,
+        status: 'WOULD_IMPORT',
+        externalId: mapped.externalId,
+        sourceProvider: 'mangadex',
+        type: mapped.type,
+        hasCover: Boolean(mapped.coverUrl),
+        chaptersImported: 0,
+        wouldImportChapters: feedChapters.length,
+        readMode: feedChapters.length > 0 ? 'external' : 'none',
+        message: 'Dry-run: tidak ada operasi INSERT, UPDATE, atau DELETE yang dijalankan.',
+      };
+    }
 
     const publishFlag =
       params.publishImmediately !== undefined
@@ -447,8 +465,28 @@ export async function upsertMangaDexComic(params: {
 export async function upsertSmithsonianHokusaiCC0(params?: {
   actorId?: number | null;
   actorName?: string;
+  dryRun?: boolean;
 }): Promise<ImportedComicReportItem> {
   try {
+    const externalId = 'denshinkaishuhov14katsa';
+    const title = 'Hokusai Manga (Vol. 14 — CC0 Public Domain)';
+
+    // Strictly return before any DB write during dry-run
+    if (params?.dryRun) {
+      return {
+        targetTitle: title,
+        status: 'WOULD_IMPORT',
+        externalId,
+        sourceProvider: 'smithsonian_cc0',
+        type: 'Manga',
+        hasCover: true,
+        chaptersImported: 0,
+        wouldImportChapters: 1,
+        readMode: 'reader',
+        message: 'Dry-run: Hokusai CC0 tidak ditulis ke database.',
+      };
+    }
+
     const manifest = await fetchJsonWithTimeout<{
       items?: Array<{
         items?: Array<{
@@ -475,9 +513,6 @@ export async function upsertSmithsonianHokusaiCC0(params?: {
         pageUrls.push(url);
       }
     }
-
-    const externalId = 'denshinkaishuhov14katsa';
-    const title = 'Hokusai Manga (Vol. 14 — CC0 Public Domain)';
 
     const outcome = await db.transaction(async (tx) => {
       const [existing] = await tx
@@ -648,15 +683,36 @@ export async function importCuratedRealCatalog(options?: {
   includePublicDomainShowcase?: boolean;
   hideDemoAfterSuccess?: boolean;
   skipChapters?: boolean;
+  dryRun?: boolean;
   actorId?: number | null;
   actorName?: string;
   targets?: readonly CuratedTargetComic[];
 }) {
+  const isDryRun = Boolean(options?.dryRun);
+  const includeCC0 = options?.includePublicDomainShowcase === true;
   const targets = options?.targets ?? CURATED_TARGET_CATALOG;
-  const statsMap = await fetchMangaDexStats(targets.map((t) => t.mangadexId));
+  const statsMap = isDryRun
+    ? new Map<string, { rating: number; follows: number }>()
+    : await fetchMangaDexStats(targets.map((t) => t.mangadexId));
   const results: ImportedComicReportItem[] = [];
 
   for (const target of targets) {
+    if (isDryRun) {
+      // Offline zero-write dry-run preview (never invokes db.transaction/insert/update/delete)
+      results.push({
+        targetTitle: target.targetTitle,
+        status: 'WOULD_IMPORT',
+        externalId: target.mangadexId,
+        sourceProvider: 'mangadex',
+        type: target.expectedType,
+        hasCover: Boolean(target.officialOverrides?.coverUrl),
+        chaptersImported: 0,
+        readMode: options?.skipChapters ? 'none' : 'external',
+        message: 'Dry-run: tidak ada operasi INSERT, UPDATE, atau DELETE yang dijalankan.',
+      });
+      continue;
+    }
+
     const item = await upsertMangaDexComic({
       mangadexId: target.mangadexId,
       preferredEnglishTitle: target.targetTitle,
@@ -664,6 +720,7 @@ export async function importCuratedRealCatalog(options?: {
       isRecommended: target.isRecommended,
       publishImmediately: true,
       skipChapters: options?.skipChapters,
+      dryRun: false,
       statsMap,
       actorId: options?.actorId,
       actorName: options?.actorName,
@@ -673,20 +730,23 @@ export async function importCuratedRealCatalog(options?: {
   }
 
   let publicDomainItem: ImportedComicReportItem | null = null;
-  if (options?.includePublicDomainShowcase !== false) {
+  // Hokusai CC0 is strictly opt-in (NEVER auto-imported by default)
+  if (includeCC0) {
     publicDomainItem = await upsertSmithsonianHokusaiCC0({
       actorId: options?.actorId,
       actorName: options?.actorName,
+      dryRun: isDryRun,
     });
   }
 
-  const succeededCount = results.filter(
-    (r) => r.status === 'IMPORTED' || r.status === 'UPDATED',
-  ).length;
+  const wouldImportCount = results.filter((r) => r.status === 'WOULD_IMPORT').length;
+  const succeededCount = isDryRun
+    ? 0
+    : results.filter((r) => r.status === 'IMPORTED' || r.status === 'UPDATED').length;
 
-  // Phase 9: Tag legacy demo comics & hide them from public catalog ONLY after verified import succeeds
+  // Phase 9: Tag legacy demo comics & hide them ONLY after a real (non-dry-run) import succeeds
   let hiddenDemoCount = 0;
-  if (options?.hideDemoAfterSuccess !== false && succeededCount >= 12) {
+  if (!isDryRun && options?.hideDemoAfterSuccess === true && succeededCount >= 12) {
     const demoSlugs = [
       'crimson-eclipse',
       'tokyo-clockwork',
@@ -714,8 +774,11 @@ export async function importCuratedRealCatalog(options?: {
   }
 
   return {
+    dryRun: isDryRun,
+    writesPerformed: isDryRun ? 0 : undefined,
     results,
     publicDomainItem,
+    wouldImportCount,
     succeededCount,
     hiddenDemoCount,
   };

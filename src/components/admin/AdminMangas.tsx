@@ -278,7 +278,7 @@ export function AdminMangas() {
         summary: { succeededCount: number; hiddenDemoCount: number };
       }>('/api/admin/import/catalog', {
         method: 'POST',
-        body: JSON.stringify({ includePublicDomainShowcase: true, hideDemoAfterSuccess: true }),
+        body: JSON.stringify({ includePublicDomainShowcase: false, hideDemoAfterSuccess: false }),
       });
       showToast(
         `Sinkronisasi katalog selesai: ${res.summary.succeededCount}/18 judul MangaDex terverifikasi.`,

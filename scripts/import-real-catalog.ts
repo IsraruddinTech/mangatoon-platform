@@ -36,17 +36,30 @@ async function main() {
   );
 
   const plan = buildCatalogDryRunReport();
+  const publicDomainItem = includePublicDomainShowcase
+    ? {
+        targetTitle: 'Hokusai Manga (Vol. 14 — CC0 Public Domain)',
+        status: 'WOULD_IMPORT' as const,
+        sourceProvider: 'smithsonian_cc0' as const,
+        externalId: 'denshinkaishuhov14katsa',
+      }
+    : null;
+
   console.log(
     JSON.stringify(
       {
         mode: modeLabel,
+        dryRun: isDryRun,
+        writesPerformed: isDryRun ? 0 : undefined,
         totalTargets: plan.totalTargets,
         byType: plan.byType,
         invalidIds: plan.invalidIds,
         duplicateIds: plan.duplicateIds,
         duplicateTitles: plan.duplicateTitles,
         nonCanonicalGenres: plan.nonCanonicalGenres,
+        publicDomainItem,
         titles: plan.items.map((item) => ({
+          status: isDryRun ? ('WOULD_IMPORT' as const) : ('PENDING' as const),
           title:
             item.targetTitle === 'Omniscient Reader'
               ? "Omniscient Reader (Omniscient Reader's Viewpoint)"
@@ -75,7 +88,7 @@ async function main() {
 
   if (isDryRun) {
     console.log(
-      '[PASS] Dry-run katalog selesai: 18 judul (6 Manga, 6 Manhwa, 6 Manhua) valid. Tidak ada data yang ditulis ke database dan tidak ada chapter/halaman palsu dibuat.',
+      '[PASS] Dry-run katalog selesai: 18 judul (6 Manga, 6 Manhwa, 6 Manhua) berstatus WOULD_IMPORT. 0 operasi INSERT/UPDATE/DELETE dijalankan.',
     );
     return;
   }
