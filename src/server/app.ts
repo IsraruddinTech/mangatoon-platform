@@ -11,9 +11,7 @@ import userFeaturesRoutes from './routes/userFeatures.ts';
 import { renderDemoComicPageSvg, renderDemoCoverSvg } from './demoPages.ts';
 import { handleMangaDexCoverProxy } from './coverProxy.ts';
 import { getAdminSetupToken, isSmtpConfigured } from '../utils/crypto.ts';
-import { resolveDatabaseUrl, resolveDataMode } from '../utils/dbGuard.ts';
-import { importCuratedRealCatalog } from './catalogImporter.ts';
-import { CURATED_TARGET_CATALOG } from '../utils/catalogMapper.ts';
+import { resolveDataMode } from '../utils/dbGuard.ts';
 
 /**
  * Shared Express application factory used by BOTH:
@@ -190,49 +188,6 @@ export async function createExpressApp(): Promise<express.Express> {
       res.setHeader('X-MangaToon-Data-Mode', 'neon-postgresql');
       next();
     });
-
-    // TEMPORARY staging-only catalog importer. Remove immediately after one successful run.
-    const stagingDbHost = (() => {
-      try {
-        return new URL(resolveDatabaseUrl()).hostname;
-      } catch {
-        return '';
-      }
-    })();
-    if (
-      dataMode.appEnv === 'staging' &&
-      process.env['VERCEL_ENV'] === 'preview' &&
-      process.env['VERCEL_GIT_COMMIT_REF'] === 'feat/homepage-reference-design' &&
-      stagingDbHost.startsWith('ep-orange-heart-biwaaey5-pooler.')
-    ) {
-      app.get('/api/_internal/import-curated-staging-catalog', async (req, res) => {
-        res.setHeader('Cache-Control', 'no-store, max-age=0');
-        if (req.query['confirm'] !== 'IMPORT_18_CURATED_MANGADEX_TO_STAGING_ONLY') {
-          res.status(400).json({ error: 'Confirmation marker missing.' });
-          return;
-        }
-        const start = Math.max(0, Number.parseInt(String(req.query['start'] ?? '0'), 10) || 0);
-        const batchSize = 3;
-        const targets = CURATED_TARGET_CATALOG.slice(start, start + batchSize);
-        if (targets.length === 0) {
-          res.status(400).json({ error: 'No catalog targets in requested batch.' });
-          return;
-        }
-        try {
-          const summary = await importCuratedRealCatalog({
-            includePublicDomainShowcase: false,
-            hideDemoAfterSuccess: false,
-            skipChapters: true,
-            targets,
-            actorName: 'One-time staging catalog import',
-          });
-          res.json({ start, batchSize: targets.length, totalTargets: CURATED_TARGET_CATALOG.length, summary });
-        } catch (error) {
-          console.error('Staging catalog import failed:', error);
-          res.status(500).json({ error: 'Staging catalog import failed.' });
-        }
-      });
-    }
 
     app.get('/api/health', async (_req, res) => {
       try {
