@@ -13,6 +13,7 @@ import { handleMangaDexCoverProxy } from './coverProxy.ts';
 import { getAdminSetupToken, isSmtpConfigured } from '../utils/crypto.ts';
 import { resolveDatabaseUrl, resolveDataMode } from '../utils/dbGuard.ts';
 import { importCuratedRealCatalog } from './catalogImporter.ts';
+import { CURATED_TARGET_CATALOG } from '../utils/catalogMapper.ts';
 
 /**
  * Shared Express application factory used by BOTH:
@@ -210,14 +211,22 @@ export async function createExpressApp(): Promise<express.Express> {
           res.status(400).json({ error: 'Confirmation marker missing.' });
           return;
         }
+        const start = Math.max(0, Number.parseInt(String(req.query['start'] ?? '0'), 10) || 0);
+        const batchSize = 3;
+        const targets = CURATED_TARGET_CATALOG.slice(start, start + batchSize);
+        if (targets.length === 0) {
+          res.status(400).json({ error: 'No catalog targets in requested batch.' });
+          return;
+        }
         try {
           const summary = await importCuratedRealCatalog({
             includePublicDomainShowcase: false,
             hideDemoAfterSuccess: false,
-            skipChapters: false,
+            skipChapters: true,
+            targets,
             actorName: 'One-time staging catalog import',
           });
-          res.json({ summary });
+          res.json({ start, batchSize: targets.length, totalTargets: CURATED_TARGET_CATALOG.length, summary });
         } catch (error) {
           console.error('Staging catalog import failed:', error);
           res.status(500).json({ error: 'Staging catalog import failed.' });
