@@ -5,7 +5,10 @@ let appPromise: ReturnType<typeof createExpressApp> | null = null;
 
 function getApp() {
   if (!appPromise) {
-    appPromise = createExpressApp();
+    appPromise = createExpressApp().catch((err) => {
+      appPromise = null;
+      throw err;
+    });
   }
   return appPromise;
 }
