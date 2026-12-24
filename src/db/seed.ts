@@ -8,6 +8,7 @@ import {
   mangaGenres,
   mangas,
 } from './schema.ts';
+import { isStrictDatabaseRequired } from '../utils/dbGuard.ts';
 
 let seedPromise: Promise<void> | null = null;
 let seeded = false;
@@ -268,6 +269,13 @@ async function runSeed(): Promise<void> {
 
 export async function ensureSeeded(): Promise<void> {
   if (seeded) return;
+  // Never auto-seed demo comics in production, staging, preview, or Vercel deployments.
+  // Demo seeding only runs when explicitly opted in via ALLOW_DEMO_SEED=true in local dev.
+  const allowDemoSeed = (process.env['ALLOW_DEMO_SEED'] || '').trim().toLowerCase() === 'true';
+  if (isStrictDatabaseRequired(process.env) || !allowDemoSeed) {
+    seeded = true;
+    return;
+  }
   if (!seedPromise) {
     seedPromise = runSeed().catch((err) => {
       seedPromise = null;

@@ -28,10 +28,9 @@ import {
   verifyPassword,
 } from '../../utils/crypto.ts';
 import { isValidEmail, validatePassword } from '../../utils/validation.ts';
+import { ADMIN_BOOTSTRAP_LOCK_KEY } from '../adminBootstrap.ts';
 
 const router = Router();
-
-const ADMIN_BOOTSTRAP_LOCK_KEY = 831947201;
 
 const authLimiter = createRateLimiter({
   windowMs: 15 * 60 * 1000,

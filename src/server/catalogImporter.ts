@@ -214,6 +214,7 @@ export async function upsertMangaDexComic(params: {
   statsMap?: Map<string, { rating: number; follows: number }>;
   actorId?: number | null;
   actorName?: string;
+  skipChapters?: boolean;
 }): Promise<ImportedComicReportItem> {
   const targetLabel = params.preferredEnglishTitle || params.mangadexId;
   try {
@@ -232,7 +233,9 @@ export async function upsertMangaDexComic(params: {
 
     const mapped = mapMangaDexPayload(raw, params.preferredEnglishTitle);
     const stat = params.statsMap?.get(mapped.externalId);
-    const feedChapters = await fetchMangaDexFeedChapters(mapped.externalId);
+    const feedChapters = params.skipChapters
+      ? []
+      : await fetchMangaDexFeedChapters(mapped.externalId);
 
     const publishFlag =
       params.publishImmediately !== undefined
@@ -644,6 +647,7 @@ export async function upsertSmithsonianHokusaiCC0(params?: {
 export async function importCuratedRealCatalog(options?: {
   includePublicDomainShowcase?: boolean;
   hideDemoAfterSuccess?: boolean;
+  skipChapters?: boolean;
   actorId?: number | null;
   actorName?: string;
   targets?: readonly CuratedTargetComic[];
@@ -659,6 +663,7 @@ export async function importCuratedRealCatalog(options?: {
       isFeatured: target.isFeatured,
       isRecommended: target.isRecommended,
       publishImmediately: true,
+      skipChapters: options?.skipChapters,
       statsMap,
       actorId: options?.actorId,
       actorName: options?.actorName,

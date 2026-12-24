@@ -707,3 +707,86 @@ export function mergeWithManualOverrides<T extends Record<string, unknown>>(
 
   return patch;
 }
+
+export interface CatalogDryRunSummary {
+  totalTargets: number;
+  byType: { Manga: number; Manhwa: number; Manhua: number };
+  invalidIds: string[];
+  duplicateIds: string[];
+  duplicateTitles: string[];
+  nonCanonicalGenres: string[];
+  items: Array<{
+    targetTitle: string;
+    expectedType: ComicType;
+    expectedLang: 'ja' | 'ko' | 'zh';
+    mangadexId: string;
+    validId: boolean;
+    genres: CanonicalGenre[];
+    hasOfficialCoverOverride: boolean;
+    coverSource: string;
+    isFeatured: boolean;
+    isRecommended: boolean;
+  }>;
+}
+
+/**
+ * Pure, offline dry-run audit for the 18 curated real comic catalog targets.
+ * Guarantees no database writes, no fake chapters/pages, and canonical genres only.
+ */
+export function buildCatalogDryRunReport(
+  targets: readonly CuratedTargetComic[] = CURATED_TARGET_CATALOG,
+): CatalogDryRunSummary {
+  const byType = { Manga: 0, Manhwa: 0, Manhua: 0 };
+  const seenIds = new Set<string>();
+  const seenTitles = new Set<string>();
+  const invalidIds: string[] = [];
+  const duplicateIds: string[] = [];
+  const duplicateTitles: string[] = [];
+  const nonCanonicalGenres: string[] = [];
+
+  const items = targets.map((t) => {
+    byType[t.expectedType] += 1;
+    const validId = isValidMangaDexId(t.mangadexId);
+    if (!validId) invalidIds.push(t.targetTitle);
+
+    const idKey = t.mangadexId.toLowerCase();
+    if (seenIds.has(idKey)) duplicateIds.push(t.mangadexId);
+    seenIds.add(idKey);
+
+    const titleKey = t.targetTitle.toLowerCase().trim();
+    if (seenTitles.has(titleKey)) duplicateTitles.push(t.targetTitle);
+    seenTitles.add(titleKey);
+
+    for (const g of t.curatedGenres) {
+      if (!(CANONICAL_GENRES as readonly string[]).includes(g)) {
+        nonCanonicalGenres.push(`${t.targetTitle}:${g}`);
+      }
+    }
+
+    const hasOfficialCoverOverride = Boolean(t.officialOverrides?.coverUrl);
+    return {
+      targetTitle: t.targetTitle,
+      expectedType: t.expectedType,
+      expectedLang: t.expectedLang,
+      mangadexId: t.mangadexId,
+      validId,
+      genres: [...t.curatedGenres],
+      hasOfficialCoverOverride,
+      coverSource: hasOfficialCoverOverride
+        ? 'official_override'
+        : 'mangadex_api_cover_art',
+      isFeatured: Boolean(t.isFeatured),
+      isRecommended: Boolean(t.isRecommended),
+    };
+  });
+
+  return {
+    totalTargets: targets.length,
+    byType,
+    invalidIds,
+    duplicateIds,
+    duplicateTitles,
+    nonCanonicalGenres,
+    items,
+  };
+}
